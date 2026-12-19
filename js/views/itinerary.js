@@ -315,6 +315,7 @@ export function openStopModal(trip, day, stop = null, modalApi) {
     cost: costEl.value,
     mapLink: mapEl.value.trim(),
     website: webEl.value.trim(),
+    image: imgInput.value.trim(),
     notes: notesEl.value.trim()
   });
 
@@ -326,6 +327,9 @@ export function openStopModal(trip, day, stop = null, modalApi) {
     costEl.value = snap.cost !== "" && snap.cost != null ? String(snap.cost) : "";
     mapEl.value = snap.mapLink ?? "";
     webEl.value = snap.website ?? "";
+    imageUrl = snap.image ?? "";
+    imgInput.value = imageUrl;
+    gqf.updatePreview(imageUrl);
     notesEl.value = snap.notes ?? "";
   };
 
@@ -377,10 +381,11 @@ export function openStopModal(trip, day, stop = null, modalApi) {
         cost: snap.cost !== "" ? snap.cost : (f.cost > 0 ? f.cost : ""),
         mapLink: snap.mapLink || f.mapLink,
         website: snap.website || f.website,
+        image: snap.image || f.image,
         notes: snap.notes || f.notes
       });
       undoBtn?.classList.remove("hidden");
-      toast("Filled with Gemini AI");
+      toast(f.image && !snap.image ? "Filled with Gemini AI + photo" : "Filled with Gemini AI");
     } catch (err) {
       toast(`AI error: ${err?.message || "Connection failed"}`, true);
     } finally {

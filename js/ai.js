@@ -55,6 +55,135 @@ export function extractJsonPayload(rawText) {
   }
 }
 
+/* =====================================================================
+   PLACE PHOTO LOOKUP (WIKIPEDIA KNOWLEDGE GRAPH + WIKIMEDIA COMMONS)
+   ===================================================================== */
+function isGoodPhotoUrl(url, mime = "") {
+  const clean = sanitizeUrl(url);
+  if (!clean) return false;
+  if (mime && !/^image\/(jpeg|jpg|png|webp)$/i.test(mime)) return false;
+  if (/\.(svg|pdf|tif|tiff|ogg|ogv|webm)(\?|#|$)/i.test(clean)) return false;
+  if (/flag_of|locator_map|map_of|coat_of_arms|logo|icon|symbol|emblem/i.test(clean)) return false;
+  return true;
+}
+
+function verifyImageLoads(url, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    if (!url || typeof Image === "undefined") {
+      resolve(false);
+      return;
+    }
+    const img = new Image();
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    img.onload = () => finish(img.naturalWidth >= 80 && img.naturalHeight >= 80);
+    img.onerror = () => finish(false);
+    img.referrerPolicy = "no-referrer";
+    img.src = url;
+  });
+}
+
+async function fetchWikipediaSummaryPhoto(pageTitle) {
+  const title = String(pageTitle || "").trim();
+  if (!title) return "";
+  try {
+    const res = await fetch(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/\s+/g, "_"))}`
+    );
+    if (!res.ok) return "";
+    const data = await res.json();
+    const src = data?.thumbnail?.source || data?.originalimage?.source || "";
+    return isGoodPhotoUrl(src) ? src : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+async function searchWikipediaPhoto(query) {
+  const q = String(query || "").trim();
+  if (!q) return "";
+  try {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=800&format=json&origin=*`;
+    const res = await fetch(url);
+    if (!res.ok) return "";
+    const data = await res.json();
+    const pages = Object.values(data?.query?.pages || {})
+      .sort((a, b) => (a.index || 99) - (b.index || 99));
+    for (const p of pages) {
+      const src = p?.thumbnail?.source || "";
+      if (isGoodPhotoUrl(src)) return src;
+    }
+    return "";
+  } catch (_) {
+    return "";
+  }
+}
+
+async function searchCommonsPhoto(query) {
+  const q = String(query || "").trim();
+  if (!q) return "";
+  try {
+    const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(q)}&gsrlimit=8&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*`;
+    const res = await fetch(url);
+    if (!res.ok) return "";
+    const data = await res.json();
+    const pages = Object.values(data?.query?.pages || {})
+      .sort((a, b) => (a.index || 99) - (b.index || 99));
+    for (const p of pages) {
+      const info = p?.imageinfo?.[0];
+      const src = info?.thumburl || info?.url || "";
+      if (isGoodPhotoUrl(src, info?.mime || "")) return src;
+    }
+    return "";
+  } catch (_) {
+    return "";
+  }
+}
+
+export async function findPlacePhotoUrl({ candidateUrl = "", wikipediaTitle = "", imageSearchQuery = "", title = "", city = "" } = {}) {
+  // 1. If Gemini returned a direct image URL, verify it actually loads
+  if (candidateUrl && isGoodPhotoUrl(candidateUrl)) {
+    const ok = await verifyImageLoads(candidateUrl);
+    if (ok) return candidateUrl;
+  }
+
+  // 2. Exact Wikipedia page thumbnail (same photo source Google Knowledge Panel uses)
+  if (wikipediaTitle) {
+    const wikiExact = await fetchWikipediaSummaryPhoto(wikipediaTitle);
+    if (wikiExact) return wikiExact;
+  }
+
+  // 3. Wikipedia search with place + city
+  const primaryQuery = imageSearchQuery || [title, city].filter(Boolean).join(" ");
+  if (primaryQuery) {
+    const wikiSearch = await searchWikipediaPhoto(primaryQuery);
+    if (wikiSearch) return wikiSearch;
+  }
+
+  // 4. Wikimedia Commons photo search (works for neighborhoods, food dishes, streets, hotels)
+  if (primaryQuery) {
+    const commons = await searchCommonsPhoto(primaryQuery);
+    if (commons) return commons;
+  }
+
+  // 5. Fallback: try just the title without city
+  if (title && title !== primaryQuery) {
+    const wikiTitleOnly = await searchWikipediaPhoto(title);
+    if (wikiTitleOnly) return wikiTitleOnly;
+  }
+
+  return "";
+}
+
+/* =====================================================================
+   GEMINI API CALL
+   ===================================================================== */
 async function requestGeminiModel(model, apiKey, prompt) {
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -85,7 +214,8 @@ async function requestGeminiModel(model, apiKey, prompt) {
 }
 
 /**
- * Given partial inputs for an itinerary stop, uses Gemini to fill in missing details.
+ * Given partial inputs for an itinerary stop, uses Gemini to fill in missing details
+ * and resolves a real photo URL for the place when no image is set yet.
  */
 export async function autofillStopWithAI(partialStop = {}, context = {}) {
   const apiKey = getGeminiKey();
@@ -104,7 +234,8 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     "5. Set `mapLink` to the user's URL if they gave one, otherwise a clean place name + city/address string suitable for Google Maps search.",
     "6. Only set `website` to a real official https:// URL if you are confident it exists; otherwise return \"\".",
     "7. Write helpful, concise `notes` (1-2 short sentences: practical tip, booking advice, or what to try/see).",
-    "8. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"time\": string, \"duration\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string }.",
+    "8. For finding a real photo of this place: set `wikipediaTitle` to the exact English Wikipedia article title if one exists for this landmark/place/dish (otherwise \"\"), and set `imageSearchQuery` to a clean 2-5 word search query for a photo of this place (e.g. 'Itsukushima Shrine Miyajima' or 'Hiroshima okonomiyaki').",
+    "9. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"time\": string, \"duration\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"wikipediaTitle\": string, \"imageSearchQuery\": string }.",
     "",
     "Trip & Day Context:",
     JSON.stringify({
@@ -132,14 +263,28 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
 
   const raw = result.data;
   const costNum = Number(raw.cost);
+  const resolvedTitle = String(raw.title || partialStop.title || "").trim();
+
+  let resolvedImage = "";
+  if (!partialStop.image) {
+    resolvedImage = await findPlacePhotoUrl({
+      candidateUrl: String(raw.imageUrl || "").trim(),
+      wikipediaTitle: String(raw.wikipediaTitle || "").trim(),
+      imageSearchQuery: String(raw.imageSearchQuery || "").trim(),
+      title: resolvedTitle,
+      city: context.dayCity || context.destination || ""
+    });
+  }
+
   const filled = {
-    title: String(raw.title || "").trim(),
+    title: resolvedTitle,
     category: VALID_STOP_CATEGORIES.includes(raw.category) ? raw.category : "",
     time: String(raw.time || "").trim(),
     duration: String(raw.duration || "").trim(),
     cost: Number.isFinite(costNum) && costNum >= 0 ? Math.round(costNum * 100) / 100 : 0,
     mapLink: String(raw.mapLink || "").trim(),
     website: sanitizeUrl(raw.website || ""),
+    image: resolvedImage,
     notes: String(raw.notes || "").trim()
   };
 
