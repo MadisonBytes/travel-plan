@@ -6,13 +6,13 @@ import { getFirestore, initializeFirestore } from "https://www.gstatic.com/fireb
  * Paste your Firebase web app config here (from Firebase Console -> Project Settings -> Your apps).
  * Until these placeholders are replaced, the app runs in Local mode using localStorage.
  */
-export const firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT_ID.firebasestorage.app",
-  messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
-  appId: "YOUR_APP_ID"
+const firebaseConfig = {
+  apiKey: "AIzaSyAFUxfAJ5hOjMYViDX825bPkGQeffxft5k",
+  authDomain: "meal-prep-d66ed.firebaseapp.com",
+  projectId: "meal-prep-d66ed",
+  storageBucket: "meal-prep-d66ed.firebasestorage.app",
+  messagingSenderId: "1019197084580",
+  appId: "1:1019197084580:web:cd1b38f435610760672731"
 };
 
 export const COLLECTION_NAME = "travel_plan";
