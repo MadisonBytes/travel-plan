@@ -6,18 +6,22 @@ import {
   unlockWithPassword
 } from "./sync.js";
 import {
+  PERSON_COLORS,
+  deletePerson,
   getActiveTrip,
+  getPeople,
   getState,
   initStore,
+  savePerson,
   setActiveTab,
   setMode,
   subscribe
 } from "./store.js";
+import { getGeminiKey, setGeminiKey } from "./ai.js";
 import { applyTripTheme } from "./themes.js";
 import { esc, toast } from "./utils.js";
 import { renderTripsView } from "./views/trips.js";
 import { renderItineraryView } from "./views/itinerary.js";
-import { renderPlacesView } from "./views/places.js";
 import { renderStaysView } from "./views/stays.js";
 import { renderBudgetView } from "./views/budget.js";
 
@@ -56,14 +60,46 @@ export function closeActiveModal() {
 }
 
 /* =====================================================================
-   SYNC & DEVICE LOCK MODAL
+   SETTINGS, GEMINI AI KEY & SYNC MODAL
    ===================================================================== */
-function openSyncModal() {
+export function openSettingsModal() {
+  const currentKey = getGeminiKey();
   const sheet = showModal({
-    title: "Sync & Security",
+    title: "Settings & AI",
     bodyHtml: `
       <div class="stack">
-        <p class="small muted">${esc(getSyncSummary())}</p>
+        <div class="card stack" style="padding:14px; gap:10px;">
+          <div class="row-between">
+            <div>
+              <strong>Google Gemini API Key</strong>
+              <p class="small muted">Saved on this device for AI Auto-Fill when adding itinerary places.</p>
+            </div>
+            <span id="gemini-key-status" class="pill ${currentKey ? "pill-accent" : ""}">
+              ${currentKey ? "Connected" : "Not set"}
+            </span>
+          </div>
+          <div class="row">
+            <input
+              type="password"
+              id="settings-gemini-key"
+              class="control"
+              placeholder="AIzaSy…"
+              value="${esc(currentKey)}"
+              autocomplete="off"
+            />
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-gemini-key" title="Show or hide key">Show</button>
+          </div>
+          <div class="row-between">
+            <span class="small muted">Same key setup as Meal Prep.</span>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-save-gemini-key">Save Key</button>
+          </div>
+        </div>
+
+        <div class="card stack" style="padding:14px; gap:8px;">
+          <strong>Cloud Sync</strong>
+          <p class="small muted">${esc(getSyncSummary())}</p>
+        </div>
+
         <div class="row-between card" style="padding:12px;">
           <div>
             <strong>Lock this device</strong>
@@ -75,6 +111,36 @@ function openSyncModal() {
     `,
     footerHtml: `<button type="button" class="btn btn-ghost" id="btn-sync-close">Done</button>`
   });
+
+  const keyInput = sheet.querySelector("#settings-gemini-key");
+  const statusPill = sheet.querySelector("#gemini-key-status");
+  const toggleBtn = sheet.querySelector("#btn-toggle-gemini-key");
+
+  toggleBtn?.addEventListener("click", () => {
+    if (!keyInput) return;
+    const isPw = keyInput.type === "password";
+    keyInput.type = isPw ? "text" : "password";
+    toggleBtn.textContent = isPw ? "Hide" : "Show";
+  });
+
+  const saveKey = () => {
+    const val = (keyInput?.value || "").trim();
+    setGeminiKey(val);
+    if (statusPill) {
+      statusPill.textContent = val ? "Connected" : "Not set";
+      statusPill.classList.toggle("pill-accent", Boolean(val));
+    }
+    toast(val ? "Gemini API key saved" : "Gemini API key cleared");
+  };
+
+  sheet.querySelector("#btn-save-gemini-key")?.addEventListener("click", saveKey);
+  keyInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveKey();
+    }
+  });
+
   sheet.querySelector("#btn-sync-close")?.addEventListener("click", closeActiveModal);
   sheet.querySelector("#btn-lock-device")?.addEventListener("click", () => {
     closeActiveModal();
@@ -83,7 +149,133 @@ function openSyncModal() {
   });
 }
 
-const modalApi = { showModal, closeActiveModal };
+/* =====================================================================
+   PEOPLE / TRAVELERS MODAL (NO SEPARATE SIGN-IN)
+   ===================================================================== */
+export function openPeopleModal({ onDone = null } = {}) {
+  let newColor = PERSON_COLORS[getPeople().length % PERSON_COLORS.length];
+
+  const renderPeopleBody = () => {
+    const people = getPeople();
+    const sheet = showModal({
+      title: "Travelers / People",
+      bodyHtml: `
+        <div class="stack">
+          <p class="small muted">
+            Add people on your trips (no sign-in needed). You can assign specific people to itinerary stops, hotels, or flights.
+          </p>
+
+          ${people.length ? `
+            <div class="stack" style="gap:8px;">
+              ${people.map(p => `
+                <div class="card person-row-card">
+                  <span class="person-color-dot" style="background:${esc(p.color)};"></span>
+                  <input
+                    type="text"
+                    class="control person-name-input"
+                    data-person-name="${esc(p.id)}"
+                    value="${esc(p.name)}"
+                    placeholder="Name"
+                  />
+                  <input
+                    type="color"
+                    class="color-input"
+                    data-person-color="${esc(p.id)}"
+                    value="${esc(p.color)}"
+                    title="Pick color"
+                  />
+                  <button type="button" class="btn btn-danger btn-sm" data-delete-person="${esc(p.id)}" title="Remove">✕</button>
+                </div>
+              `).join("")}
+            </div>
+          ` : `
+            <div class="empty-state" style="padding:20px 14px;">
+              <h3>No people added yet</h3>
+              <p class="small">Add travelers below so you can tag who is doing each activity.</p>
+            </div>
+          `}
+
+          <form id="add-person-form" class="card stack" style="padding:12px; gap:10px;">
+            <strong class="small">Add a Person</strong>
+            <div class="row">
+              <input id="new-person-name" class="control" placeholder="e.g. Madison, Alex…" autocomplete="off" />
+              <button type="submit" class="btn btn-primary btn-sm" style="white-space:nowrap;">+ Add</button>
+            </div>
+            <div class="person-color-picker">
+              ${PERSON_COLORS.map(c => `
+                <button
+                  type="button"
+                  class="person-swatch ${newColor === c ? "active" : ""}"
+                  style="background:${c};"
+                  data-pick-color="${c}"
+                  aria-label="Color ${c}"
+                ></button>
+              `).join("")}
+            </div>
+          </form>
+        </div>
+      `,
+      footerHtml: `<button type="button" class="btn btn-primary" id="btn-people-done">Done</button>`
+    });
+
+    sheet.querySelectorAll("[data-person-name]").forEach(inp => {
+      inp.addEventListener("change", () => {
+        const val = inp.value.trim();
+        if (!val) return;
+        savePerson({ id: inp.dataset.personName, name: val });
+        toast("Updated name");
+      });
+    });
+
+    sheet.querySelectorAll("[data-person-color]").forEach(inp => {
+      inp.addEventListener("change", () => {
+        savePerson({ id: inp.dataset.personColor, color: inp.value });
+        renderPeopleBody();
+      });
+    });
+
+    sheet.querySelectorAll("[data-delete-person]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const target = getPeople().find(p => p.id === btn.dataset.deletePerson);
+        if (target && confirm(`Remove "${target.name}"?`)) {
+          deletePerson(target.id);
+          toast(`Removed ${target.name}`);
+          renderPeopleBody();
+        }
+      });
+    });
+
+    sheet.querySelectorAll("[data-pick-color]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        newColor = btn.dataset.pickColor;
+        sheet.querySelectorAll("[data-pick-color]").forEach(b => b.classList.toggle("active", b === btn));
+      });
+    });
+
+    sheet.querySelector("#add-person-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = sheet.querySelector("#new-person-name");
+      const name = (inp?.value || "").trim();
+      if (!name) {
+        toast("Enter a name first", true);
+        return;
+      }
+      savePerson({ name, color: newColor });
+      newColor = PERSON_COLORS[getPeople().length % PERSON_COLORS.length];
+      toast(`Added ${name}`);
+      renderPeopleBody();
+    });
+
+    sheet.querySelector("#btn-people-done")?.addEventListener("click", () => {
+      closeActiveModal();
+      if (typeof onDone === "function") onDone();
+    });
+  };
+
+  renderPeopleBody();
+}
+
+const modalApi = { showModal, closeActiveModal, openSettingsModal, openPeopleModal };
 
 function renderActiveView(state, trip) {
   const tab = state.ui.activeTab;
@@ -95,11 +287,6 @@ function renderActiveView(state, trip) {
 
   if (tab === "itinerary") {
     renderItineraryView(viewRoot, state, trip, modalApi);
-    return;
-  }
-
-  if (tab === "places") {
-    renderPlacesView(viewRoot, state, trip, modalApi);
     return;
   }
 
@@ -131,6 +318,14 @@ function render() {
   } else if (trip) {
     titleEl.textContent = trip.title;
     subEl.textContent = trip.destination || `${trip.days.length} day(s)`;
+  }
+
+  // Update People badge
+  const peopleCount = (state.people || []).length;
+  const badge = document.getElementById("people-count-badge");
+  if (badge) {
+    badge.textContent = String(peopleCount);
+    badge.classList.toggle("hidden", peopleCount === 0);
   }
 
   // Update Edit / Preview toggle
@@ -190,8 +385,11 @@ function bindEvents() {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
 
-  // Sync status chip
-  document.getElementById("sync-status-chip")?.addEventListener("click", openSyncModal);
+  // People button
+  document.getElementById("people-btn")?.addEventListener("click", () => openPeopleModal());
+
+  // Sync / Settings status chip
+  document.getElementById("sync-status-chip")?.addEventListener("click", openSettingsModal);
 
   // Close modal with Escape key
   document.addEventListener("keydown", (e) => {

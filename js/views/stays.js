@@ -1,6 +1,7 @@
 import {
   deleteFlight,
   deleteHotel,
+  getPeople,
   saveFlight,
   saveHotel
 } from "../store.js";
@@ -16,16 +17,72 @@ import {
 } from "../utils.js";
 import { renderGoogleQuickFillHtml, wireGoogleQuickFill } from "../google-links.js";
 
+function renderPeopleBadgesHtml(peopleIds = []) {
+  const people = getPeople();
+  if (!peopleIds.length || !people.length) return "";
+  const matched = peopleIds
+    .map(id => people.find(p => p.id === id))
+    .filter(Boolean);
+  if (!matched.length) return "";
+  return `
+    <div class="people-badges-row">
+      ${matched.map(p => `
+        <span class="person-badge" style="--person-color:${esc(p.color)};">
+          <span class="person-dot"></span>${esc(p.name)}
+        </span>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderPeoplePickerHtml(selectedIds = [], idPrefix = "ppl") {
+  const people = getPeople();
+  return `
+    <div class="field">
+      <div class="row-between">
+        <label>Assigned People (optional — empty = Everyone)</label>
+        <button type="button" class="btn btn-ghost btn-sm" id="${esc(idPrefix)}-manage-people" style="padding:3px 8px; font-size:11.5px;">+ People</button>
+      </div>
+      ${people.length ? `
+        <div class="people-picker-row" id="${esc(idPrefix)}-people-picker">
+          ${people.map(p => {
+            const active = selectedIds.includes(p.id);
+            return `
+              <button
+                type="button"
+                class="person-chip ${active ? "active" : ""}"
+                style="--person-color:${esc(p.color)};"
+                data-toggle-person="${esc(p.id)}"
+              >
+                <span class="person-dot"></span>${esc(p.name)}
+              </button>
+            `;
+          }).join("")}
+        </div>
+      ` : `<p class="small muted">No travelers added yet. Tap "+ People" to add travelers.</p>`}
+    </div>
+  `;
+}
+
 /* =====================================================================
-   HOTEL MODAL
+   HOTEL MODAL (SHARED BY STAYS & ITINERARY)
    ===================================================================== */
-function openHotelModal(trip, hotel = null, modalApi) {
-  const { showModal, closeActiveModal } = modalApi;
+export function openHotelModal(trip, hotel = null, modalApi, { defaultDay = null } = {}) {
+  const { showModal, closeActiveModal, openPeopleModal } = modalApi;
   const isEditing = Boolean(hotel);
   let imageUrl = hotel?.image || "";
 
+  const initialDayIds = isEditing
+    ? [...(hotel.dayIds || [])]
+    : (defaultDay ? [defaultDay.id] : []);
+  const selectedDayIds = new Set(initialDayIds);
+  const selectedPeopleIds = new Set(hotel?.peopleIds || []);
+
+  const defaultCheckIn = hotel?.checkIn || (!isEditing && defaultDay?.date ? defaultDay.date : "");
+  const defaultCity = hotel?.city || (!isEditing && defaultDay?.city ? defaultDay.city : "");
+
   const sheet = showModal({
-    title: isEditing ? "Edit Hotel" : "Add Hotel / Stay",
+    title: isEditing ? "Edit Hotel / Stay" : "Add Hotel / Stay",
     bodyHtml: `
       <form id="hotel-form" class="stack">
         ${renderGoogleQuickFillHtml({
@@ -41,7 +98,7 @@ function openHotelModal(trip, hotel = null, modalApi) {
         <div class="form-grid-2">
           <div class="field">
             <label for="hotel-city">City / Area</label>
-            <input id="hotel-city" class="control" placeholder="e.g. Hiroshima" value="${esc(hotel?.city || "")}" />
+            <input id="hotel-city" class="control" placeholder="e.g. Hiroshima" value="${esc(defaultCity)}" />
           </div>
           <div class="field">
             <label for="hotel-conf">Confirmation #</label>
@@ -51,14 +108,31 @@ function openHotelModal(trip, hotel = null, modalApi) {
 
         <div class="form-grid-2">
           <div class="field">
-            <label for="hotel-in">Check-in</label>
-            <input id="hotel-in" type="date" class="control" value="${esc(hotel?.checkIn || "")}" />
+            <label for="hotel-in">Check-in Date</label>
+            <input id="hotel-in" type="date" class="control" value="${esc(defaultCheckIn)}" />
           </div>
           <div class="field">
-            <label for="hotel-out">Check-out</label>
+            <label for="hotel-out">Check-out Date</label>
             <input id="hotel-out" type="date" class="control" value="${esc(hotel?.checkOut || "")}" />
           </div>
         </div>
+
+        <div class="field">
+          <label>Itinerary Days Covered (tap multiple for multi-day stays)</label>
+          <div class="day-check-row" id="hotel-days-picker">
+            ${trip.days.map(d => `
+              <button
+                type="button"
+                class="day-check-chip ${selectedDayIds.has(d.id) ? "active" : ""}"
+                data-toggle-day="${esc(d.id)}"
+              >
+                ${esc(d.label)}${d.city ? ` · ${esc(d.city)}` : ""}
+              </button>
+            `).join("")}
+          </div>
+        </div>
+
+        ${renderPeoplePickerHtml([...selectedPeopleIds], "hotel")}
 
         <div class="field">
           <label for="hotel-cost">Total Cost (${esc(trip.currency)})</label>
@@ -99,9 +173,51 @@ function openHotelModal(trip, hotel = null, modalApi) {
       </form>
     `,
     footerHtml: `
+      ${isEditing ? `<button type="button" class="btn btn-danger" id="hotel-delete" style="margin-right:auto;">Delete</button>` : ""}
       <button type="button" class="btn btn-ghost" id="hotel-cancel">Cancel</button>
       <button type="submit" form="hotel-form" class="btn btn-primary">${isEditing ? "Save Hotel" : "Add Hotel"}</button>
     `
+  });
+
+  const syncDayChipsFromDates = () => {
+    const checkIn = sheet.querySelector("#hotel-in").value;
+    const checkOut = sheet.querySelector("#hotel-out").value;
+    if (!checkIn) return;
+    trip.days.forEach(d => {
+      if (!d.date) return;
+      const inRange = checkOut && checkOut >= checkIn
+        ? (d.date >= checkIn && d.date <= checkOut)
+        : d.date === checkIn;
+      if (inRange) selectedDayIds.add(d.id);
+    });
+    sheet.querySelectorAll("[data-toggle-day]").forEach(btn => {
+      btn.classList.toggle("active", selectedDayIds.has(btn.dataset.toggleDay));
+    });
+  };
+
+  sheet.querySelector("#hotel-in").addEventListener("change", syncDayChipsFromDates);
+  sheet.querySelector("#hotel-out").addEventListener("change", syncDayChipsFromDates);
+
+  sheet.querySelectorAll("[data-toggle-day]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.toggleDay;
+      if (selectedDayIds.has(id)) selectedDayIds.delete(id);
+      else selectedDayIds.add(id);
+      btn.classList.toggle("active", selectedDayIds.has(id));
+    });
+  });
+
+  sheet.querySelectorAll("[data-toggle-person]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.togglePerson;
+      if (selectedPeopleIds.has(id)) selectedPeopleIds.delete(id);
+      else selectedPeopleIds.add(id);
+      btn.classList.toggle("active", selectedPeopleIds.has(id));
+    });
+  });
+
+  sheet.querySelector("#hotel-manage-people")?.addEventListener("click", () => {
+    openPeopleModal?.({ onDone: () => openHotelModal(trip, hotel, modalApi, { defaultDay }) });
   });
 
   const imgInput = sheet.querySelector("#hotel-img-url");
@@ -132,6 +248,13 @@ function openHotelModal(trip, hotel = null, modalApi) {
   });
 
   sheet.querySelector("#hotel-cancel").addEventListener("click", closeActiveModal);
+  sheet.querySelector("#hotel-delete")?.addEventListener("click", () => {
+    if (confirm(`Delete "${hotel.name}"?`)) {
+      deleteHotel(hotel.id);
+      closeActiveModal();
+      toast("Hotel deleted");
+    }
+  });
 
   sheet.querySelector("#hotel-form").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -147,6 +270,8 @@ function openHotelModal(trip, hotel = null, modalApi) {
       confirmation: sheet.querySelector("#hotel-conf").value.trim(),
       checkIn: sheet.querySelector("#hotel-in").value,
       checkOut: sheet.querySelector("#hotel-out").value,
+      dayIds: [...selectedDayIds],
+      peopleIds: [...selectedPeopleIds],
       cost: Number(sheet.querySelector("#hotel-cost").value) || 0,
       paid: sheet.querySelector("#hotel-paid").checked,
       mapLink: sheet.querySelector("#hotel-map").value.trim() || name,
@@ -160,16 +285,37 @@ function openHotelModal(trip, hotel = null, modalApi) {
 }
 
 /* =====================================================================
-   FLIGHT / TRANSIT MODAL
+   FLIGHT / TRANSIT MODAL (SHARED BY STAYS & ITINERARY)
    ===================================================================== */
-function openFlightModal(trip, flight = null, modalApi) {
-  const { showModal, closeActiveModal } = modalApi;
+export function openFlightModal(trip, flight = null, modalApi, { defaultDay = null } = {}) {
+  const { showModal, closeActiveModal, openPeopleModal } = modalApi;
   const isEditing = Boolean(flight);
+  const selectedDayId = flight?.dayId || (!isEditing && defaultDay ? defaultDay.id : "");
+  const defaultDate = flight?.date || (!isEditing && defaultDay?.date ? defaultDay.date : "");
+  const selectedPeopleIds = new Set(flight?.peopleIds || []);
 
   const sheet = showModal({
     title: isEditing ? "Edit Flight / Transit" : "Add Flight or Transit",
     bodyHtml: `
       <form id="flight-form" class="stack">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="fl-day">Itinerary Day</label>
+            <select id="fl-day" class="control">
+              <option value="">Match by date only</option>
+              ${trip.days.map(d => `
+                <option value="${esc(d.id)}" ${selectedDayId === d.id ? "selected" : ""}>
+                  ${esc(d.label)}${d.title ? ` — ${esc(d.title)}` : ""}${d.date ? ` (${esc(formatShortDate(d.date))})` : ""}
+                </option>
+              `).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="fl-date">Date</label>
+            <input id="fl-date" type="date" class="control" value="${esc(defaultDate)}" />
+          </div>
+        </div>
+
         <div class="form-grid-2">
           <div class="field">
             <label for="fl-dep">Departure *</label>
@@ -192,19 +338,15 @@ function openFlightModal(trip, flight = null, modalApi) {
           </div>
         </div>
 
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="fl-date">Date</label>
-            <input id="fl-date" type="date" class="control" value="${esc(flight?.date || "")}" />
-          </div>
-          <div class="field">
-            <label for="fl-cost">Cost (${esc(trip.currency)})</label>
-            <div class="row">
-              <input id="fl-cost" type="number" min="0" step="1" class="control" placeholder="0" value="${flight?.cost ? esc(flight.cost) : ""}" />
-              <label class="row small" style="white-space:nowrap; cursor:pointer;">
-                <input id="fl-paid" type="checkbox" ${flight?.paid ? "checked" : ""} /> Paid
-              </label>
-            </div>
+        ${renderPeoplePickerHtml([...selectedPeopleIds], "fl")}
+
+        <div class="field">
+          <label for="fl-cost">Cost (${esc(trip.currency)})</label>
+          <div class="row">
+            <input id="fl-cost" type="number" min="0" step="1" class="control" placeholder="0" value="${flight?.cost ? esc(flight.cost) : ""}" />
+            <label class="row small" style="white-space:nowrap; cursor:pointer;">
+              <input id="fl-paid" type="checkbox" ${flight?.paid ? "checked" : ""} /> Paid
+            </label>
           </div>
         </div>
 
@@ -215,12 +357,42 @@ function openFlightModal(trip, flight = null, modalApi) {
       </form>
     `,
     footerHtml: `
+      ${isEditing ? `<button type="button" class="btn btn-danger" id="fl-delete" style="margin-right:auto;">Delete</button>` : ""}
       <button type="button" class="btn btn-ghost" id="fl-cancel">Cancel</button>
-      <button type="submit" form="flight-form" class="btn btn-primary">${isEditing ? "Save" : "Add Transit"}</button>
+      <button type="submit" form="flight-form" class="btn btn-primary">${isEditing ? "Save" : "Add Flight"}</button>
     `
   });
 
+  sheet.querySelector("#fl-day").addEventListener("change", (e) => {
+    const chosen = trip.days.find(d => d.id === e.target.value);
+    const dateInput = sheet.querySelector("#fl-date");
+    if (chosen?.date && dateInput && !dateInput.value) {
+      dateInput.value = chosen.date;
+    }
+  });
+
+  sheet.querySelectorAll("[data-toggle-person]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.togglePerson;
+      if (selectedPeopleIds.has(id)) selectedPeopleIds.delete(id);
+      else selectedPeopleIds.add(id);
+      btn.classList.toggle("active", selectedPeopleIds.has(id));
+    });
+  });
+
+  sheet.querySelector("#fl-manage-people")?.addEventListener("click", () => {
+    openPeopleModal?.({ onDone: () => openFlightModal(trip, flight, modalApi, { defaultDay }) });
+  });
+
   sheet.querySelector("#fl-cancel").addEventListener("click", closeActiveModal);
+  sheet.querySelector("#fl-delete")?.addEventListener("click", () => {
+    if (confirm(`Delete flight "${flight.flightNumber || flight.departure}"?`)) {
+      deleteFlight(flight.id);
+      closeActiveModal();
+      toast("Flight deleted");
+    }
+  });
+
   sheet.querySelector("#flight-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const departure = sheet.querySelector("#fl-dep").value.trim();
@@ -231,11 +403,13 @@ function openFlightModal(trip, flight = null, modalApi) {
     }
     saveFlight({
       id: flight?.id,
+      dayId: sheet.querySelector("#fl-day").value,
       departure,
       arrival,
       date: sheet.querySelector("#fl-date").value,
       flightNumber: sheet.querySelector("#fl-num").value.trim(),
       confirmation: sheet.querySelector("#fl-conf").value.trim(),
+      peopleIds: [...selectedPeopleIds],
       cost: Number(sheet.querySelector("#fl-cost").value) || 0,
       paid: sheet.querySelector("#fl-paid").checked,
       notes: sheet.querySelector("#fl-notes").value.trim()
@@ -263,7 +437,7 @@ export function renderStaysView(container, state, trip, modalApi) {
         <div class="row-between">
           <div>
             <h2 class="section-title">Hotels & Stays</h2>
-            <p class="small muted">Tap any hotel photo to open directions in Google Maps.</p>
+            <p class="small muted">All stays across your trip (also shown on matching Itinerary days).</p>
           </div>
           ${isEdit ? `<button type="button" class="btn btn-primary btn-sm" id="btn-add-hotel">+ Hotel</button>` : ""}
         </div>
@@ -274,6 +448,9 @@ export function renderStaysView(container, state, trip, modalApi) {
               const mapHref = buildMapUrl(h.mapLink || h.name, h.city || trip.destination);
               const webHref = sanitizeUrl(h.website);
               const dateRange = formatDateRange(h.checkIn, h.checkOut);
+              const dayLabels = (h.dayIds || [])
+                .map(id => trip.days.find(d => d.id === id)?.label)
+                .filter(Boolean);
               return `
                 <article class="card stay-card">
                   <a class="stay-photo-link" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer" title="Open in Google Maps">
@@ -292,10 +469,12 @@ export function renderStaysView(container, state, trip, modalApi) {
                     </div>
 
                     <div class="stay-meta-row">
-                      ${dateRange ? `<span class="small muted">📅 ${esc(dateRange)}</span>` : ""}
+                      ${dateRange && dateRange !== "Dates TBD" ? `<span class="small muted">📅 ${esc(dateRange)}</span>` : ""}
+                      ${dayLabels.length ? `<span class="pill">${esc(dayLabels.join(", "))}</span>` : ""}
                       ${h.confirmation ? `<span class="pill">Conf: ${esc(h.confirmation)}</span>` : ""}
                     </div>
 
+                    ${renderPeopleBadgesHtml(h.peopleIds)}
                     ${h.notes ? `<p class="small muted">${esc(h.notes)}</p>` : ""}
 
                     <div class="stop-links-row">
@@ -322,7 +501,7 @@ export function renderStaysView(container, state, trip, modalApi) {
         `}
       </section>
 
-      <!-- FLIGHTS & TRANSIT SECTION (Canva Travel Day Table style) -->
+      <!-- FLIGHTS & TRANSIT SECTION -->
       <section class="stack" style="margin-top:8px;">
         <div class="row-between">
           <div>
@@ -345,31 +524,37 @@ export function renderStaysView(container, state, trip, modalApi) {
                   </tr>
                 </thead>
                 <tbody>
-                  ${trip.flights.map(f => `
-                    <tr>
-                      <td>
-                        <div class="sched-title">${esc(f.departure)}</div>
-                        ${f.date ? `<div class="small muted">${esc(formatShortDate(f.date))}</div>` : ""}
-                      </td>
-                      <td>
-                        <div class="sched-title">${esc(f.arrival)}</div>
-                        ${f.notes ? `<div class="small muted">${esc(f.notes)}</div>` : ""}
-                      </td>
-                      <td>
-                        <div>${esc(f.flightNumber || "—")}</div>
-                        ${f.cost > 0 ? `<div class="sched-cost">${esc(formatMoney(f.cost, trip.currency))}${f.paid ? " ✓" : ""}</div>` : ""}
-                      </td>
-                      <td>
-                        ${f.confirmation ? `<span class="pill">${esc(f.confirmation)}</span>` : `<span class="small muted">—</span>`}
-                        ${isEdit ? `
-                          <div class="row" style="margin-top:6px;">
-                            <button type="button" class="btn btn-soft btn-sm" data-edit-flight="${esc(f.id)}">✎</button>
-                            <button type="button" class="btn btn-danger btn-sm" data-delete-flight="${esc(f.id)}">✕</button>
+                  ${trip.flights.map(f => {
+                    const linkedDay = trip.days.find(d => d.id === f.dayId);
+                    return `
+                      <tr>
+                        <td>
+                          <div class="sched-title">${esc(f.departure)}</div>
+                          <div class="small muted">
+                            ${esc([linkedDay?.label, f.date ? formatShortDate(f.date) : ""].filter(Boolean).join(" • "))}
                           </div>
-                        ` : ""}
-                      </td>
-                    </tr>
-                  `).join("")}
+                          ${renderPeopleBadgesHtml(f.peopleIds)}
+                        </td>
+                        <td>
+                          <div class="sched-title">${esc(f.arrival)}</div>
+                          ${f.notes ? `<div class="small muted">${esc(f.notes)}</div>` : ""}
+                        </td>
+                        <td>
+                          <div>${esc(f.flightNumber || "—")}</div>
+                          ${f.cost > 0 ? `<div class="sched-cost">${esc(formatMoney(f.cost, trip.currency))}${f.paid ? " ✓" : ""}</div>` : ""}
+                        </td>
+                        <td>
+                          ${f.confirmation ? `<span class="pill">${esc(f.confirmation)}</span>` : `<span class="small muted">—</span>`}
+                          ${isEdit ? `
+                            <div class="row" style="margin-top:6px;">
+                              <button type="button" class="btn btn-soft btn-sm" data-edit-flight="${esc(f.id)}">✎</button>
+                              <button type="button" class="btn btn-danger btn-sm" data-delete-flight="${esc(f.id)}">✕</button>
+                            </div>
+                          ` : ""}
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
                 </tbody>
               </table>
             </div>

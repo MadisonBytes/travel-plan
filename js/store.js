@@ -3,6 +3,17 @@ import { readLocalRaw, registerSyncStore, writeLocalAndScheduleCloud } from "./s
 
 const listeners = new Set();
 
+export const PERSON_COLORS = [
+  "#e11d48", // rose
+  "#2563eb", // blue
+  "#059669", // emerald
+  "#d97706", // amber
+  "#7c3aed", // violet
+  "#0891b2", // cyan
+  "#db2777", // pink
+  "#4f46e5"  // indigo
+];
+
 function num(val) {
   const n = Number(val);
   return Number.isFinite(n) && n >= 0 ? n : 0;
@@ -10,6 +21,18 @@ function num(val) {
 
 function str(val, fallback = "") {
   return val == null ? fallback : String(val);
+}
+
+function strArray(val) {
+  return Array.isArray(val) ? [...new Set(val.map(v => String(v || "").trim()).filter(Boolean))] : [];
+}
+
+function normalizePerson(raw = {}, idx = 0) {
+  return {
+    id: str(raw.id || generateId("person")),
+    name: str(raw.name, `Traveler ${idx + 1}`),
+    color: str(raw.color || PERSON_COLORS[idx % PERSON_COLORS.length])
+  };
 }
 
 function normalizeStop(raw = {}) {
@@ -24,6 +47,8 @@ function normalizeStop(raw = {}) {
     website: str(raw.website),
     cost: num(raw.cost),
     paid: Boolean(raw.paid),
+    starred: Boolean(raw.starred),
+    peopleIds: strArray(raw.peopleIds),
     notes: str(raw.notes)
   };
 }
@@ -53,6 +78,8 @@ function normalizeHotel(raw = {}) {
     city: str(raw.city),
     checkIn: str(raw.checkIn),
     checkOut: str(raw.checkOut),
+    dayIds: strArray(raw.dayIds),
+    peopleIds: strArray(raw.peopleIds),
     confirmation: str(raw.confirmation),
     image: str(raw.image),
     mapLink: str(raw.mapLink),
@@ -69,6 +96,8 @@ function normalizeFlight(raw = {}) {
     departure: str(raw.departure),
     arrival: str(raw.arrival),
     date: str(raw.date),
+    dayId: str(raw.dayId),
+    peopleIds: strArray(raw.peopleIds),
     flightNumber: str(raw.flightNumber),
     confirmation: str(raw.confirmation),
     cost: num(raw.cost),
@@ -248,6 +277,7 @@ function createStarterState() {
             mapLink: "Itsukushima Shrine, Miyajima",
             website: "https://www.itsukushimajinja.jp/en/",
             cost: 12,
+            starred: true,
             notes: "Take the ferry across to Miyajima Island."
           },
           {
@@ -318,6 +348,7 @@ function createStarterState() {
             image: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=600&q=80",
             mapLink: "Peanut Monument Ashburn GA",
             cost: 0,
+            starred: true,
             notes: "Quick roadside photo stop."
           },
           {
@@ -352,6 +383,7 @@ function createStarterState() {
     version: 2,
     activeTripId: japanTrip.id,
     ui: { mode: "preview", activeTab: "trips" },
+    people: [],
     trips: [japanTrip, roadTrip]
   };
 }
@@ -361,7 +393,7 @@ export function normalizeState(raw) {
 
   // Migrate legacy v1 format
   if (Array.isArray(raw.cities) && !Array.isArray(raw.trips)) {
-    return migrateV1ToV2(raw);
+    return { ...migrateV1ToV2(raw), people: [] };
   }
 
   const trips = Array.isArray(raw.trips) && raw.trips.length
@@ -369,8 +401,10 @@ export function normalizeState(raw) {
     : createStarterState().trips;
 
   const activeTrip = trips.find(t => t.id === raw.activeTripId) || trips[0];
-  const validTabs = ["trips", "itinerary", "places", "stays", "budget"];
-  const activeTab = validTabs.includes(raw.ui?.activeTab) ? raw.ui.activeTab : "trips";
+  const validTabs = ["trips", "itinerary", "stays", "budget"];
+  const rawTab = raw.ui?.activeTab === "places" ? "itinerary" : raw.ui?.activeTab;
+  const activeTab = validTabs.includes(rawTab) ? rawTab : "trips";
+  const people = Array.isArray(raw.people) ? raw.people.map((p, i) => normalizePerson(p, i)) : [];
 
   return {
     version: 2,
@@ -379,6 +413,7 @@ export function normalizeState(raw) {
       mode: raw.ui?.mode === "edit" ? "edit" : "preview",
       activeTab
     },
+    people,
     trips
   };
 }
@@ -573,6 +608,117 @@ export function moveStop(dayId, stopId, direction) {
   commit();
 }
 
+export function toggleStopStar(dayId, stopId) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  const stop = day?.stops.find(s => s.id === stopId);
+  if (!stop) return;
+  stop.starred = !stop.starred;
+  commit();
+}
+
+/* =====================================================================
+   PEOPLE / TRAVELERS CRUD
+   ===================================================================== */
+export function getPeople() {
+  return Array.isArray(state.people) ? state.people : [];
+}
+
+export function savePerson(data = {}) {
+  if (!Array.isArray(state.people)) state.people = [];
+  const existing = data.id ? state.people.find(p => p.id === data.id) : null;
+  if (existing) {
+    Object.assign(existing, normalizePerson({ ...existing, ...data }, state.people.indexOf(existing)));
+    commit();
+    return existing;
+  }
+  const created = normalizePerson(data, state.people.length);
+  state.people.push(created);
+  commit();
+  return created;
+}
+
+export function deletePerson(personId) {
+  if (!Array.isArray(state.people)) return;
+  state.people = state.people.filter(p => p.id !== personId);
+  state.trips.forEach(t => {
+    t.days.forEach(d => {
+      d.stops.forEach(s => {
+        if (Array.isArray(s.peopleIds)) {
+          s.peopleIds = s.peopleIds.filter(id => id !== personId);
+        }
+      });
+    });
+    t.hotels.forEach(h => {
+      if (Array.isArray(h.peopleIds)) {
+        h.peopleIds = h.peopleIds.filter(id => id !== personId);
+      }
+    });
+    t.flights.forEach(f => {
+      if (Array.isArray(f.peopleIds)) {
+        f.peopleIds = f.peopleIds.filter(id => id !== personId);
+      }
+    });
+  });
+  commit();
+}
+
+/* =====================================================================
+   DAY-LEVEL HOTEL & FLIGHT MATCHING (SUPPORTS MULTI-DAY & MULTIPLE ITEMS)
+   ===================================================================== */
+export function getHotelsForDay(trip, day) {
+  if (!trip || !day) return [];
+  const results = [];
+  const seen = new Set();
+
+  trip.hotels.forEach(h => {
+    let status = "";
+    const linkedByDayId = Array.isArray(h.dayIds) && h.dayIds.includes(day.id);
+    const linkedLegacy = day.hotelId && day.hotelId === h.id;
+
+    if (day.date && h.checkIn) {
+      if (h.checkOut && h.checkOut > h.checkIn) {
+        if (day.date === h.checkIn) status = "check-in";
+        else if (day.date === h.checkOut) status = "check-out";
+        else if (day.date > h.checkIn && day.date < h.checkOut) status = "staying";
+      } else if (day.date === h.checkIn) {
+        status = "check-in";
+      }
+    }
+
+    if (!status && (linkedByDayId || linkedLegacy)) {
+      if (linkedByDayId && h.dayIds.length > 1) {
+        const dayIndices = h.dayIds
+          .map(id => trip.days.findIndex(d => d.id === id))
+          .filter(i => i >= 0)
+          .sort((a, b) => a - b);
+        const curIdx = trip.days.findIndex(d => d.id === day.id);
+        if (curIdx === dayIndices[0]) status = "check-in";
+        else if (curIdx === dayIndices[dayIndices.length - 1]) status = "check-out";
+        else status = "staying";
+      } else {
+        status = "staying";
+      }
+    }
+
+    if (status && !seen.has(h.id)) {
+      seen.add(h.id);
+      results.push({ hotel: h, status });
+    }
+  });
+
+  return results;
+}
+
+export function getFlightsForDay(trip, day) {
+  if (!trip || !day) return [];
+  return trip.flights.filter(f => {
+    if (f.dayId) return f.dayId === day.id;
+    if (day.date && f.date) return f.date === day.date;
+    return false;
+  });
+}
+
 /* =====================================================================
    HOTELS, FLIGHTS, SUGGESTIONS & EXPENSES CRUD
    ===================================================================== */
@@ -651,7 +797,7 @@ export function computeTripBudget(trip = getActiveTrip()) {
     d.stops.forEach(s => {
       const mapCat = s.category === "food" || s.category === "coffee"
         ? "food"
-        : s.category === "transit"
+        : s.category === "transit" || s.category === "flight"
           ? "transit"
           : s.category === "shopping"
             ? "shopping"
