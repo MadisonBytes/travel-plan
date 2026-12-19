@@ -35,7 +35,25 @@ function normalizePerson(raw = {}, idx = 0) {
   };
 }
 
+function normalizeStopComment(raw = {}) {
+  const ratingNum = Number(raw.rating);
+  const rating = Number.isFinite(ratingNum) && ratingNum >= 1 && ratingNum <= 5
+    ? Math.round(ratingNum)
+    : 0;
+  return {
+    id: str(raw.id || generateId("note")),
+    text: str(raw.text).trim(),
+    authorId: str(raw.authorId),
+    authorName: str(raw.authorName),
+    rating,
+    createdAt: str(raw.createdAt || new Date().toISOString())
+  };
+}
+
 function normalizeStop(raw = {}) {
+  const rawComments = Array.isArray(raw.comments)
+    ? raw.comments.map(normalizeStopComment).filter(c => c.text)
+    : [];
   return {
     id: str(raw.id || generateId("stop")),
     time: str(raw.time),
@@ -49,7 +67,8 @@ function normalizeStop(raw = {}) {
     paid: Boolean(raw.paid),
     starred: Boolean(raw.starred),
     peopleIds: strArray(raw.peopleIds),
-    notes: str(raw.notes)
+    notes: str(raw.notes),
+    comments: rawComments
   };
 }
 
@@ -132,6 +151,21 @@ function normalizeExpense(raw = {}) {
   };
 }
 
+function normalizeTodo(raw = {}) {
+  return {
+    id: str(raw.id || generateId("todo")),
+    title: str(raw.title, "Untitled Task"),
+    category: str(raw.category || "tickets"),
+    done: Boolean(raw.done),
+    priority: raw.priority === "high" ? "high" : "normal",
+    dueDate: str(raw.dueDate),
+    link: str(raw.link),
+    peopleIds: strArray(raw.peopleIds),
+    notes: str(raw.notes),
+    createdAt: str(raw.createdAt || new Date().toISOString())
+  };
+}
+
 function normalizeTrip(raw = {}) {
   const days = Array.isArray(raw.days) && raw.days.length
     ? raw.days.map((d, i) => normalizeDay(d, i))
@@ -160,7 +194,8 @@ function normalizeTrip(raw = {}) {
     hotels: Array.isArray(raw.hotels) ? raw.hotels.map(normalizeHotel) : [],
     flights: Array.isArray(raw.flights) ? raw.flights.map(normalizeFlight) : [],
     suggestions: Array.isArray(raw.suggestions) ? raw.suggestions.map(normalizeSuggestion) : [],
-    expenses: Array.isArray(raw.expenses) ? raw.expenses.map(normalizeExpense) : []
+    expenses: Array.isArray(raw.expenses) ? raw.expenses.map(normalizeExpense) : [],
+    todos: Array.isArray(raw.todos) ? raw.todos.map(normalizeTodo) : []
   };
 }
 
@@ -316,6 +351,35 @@ function createStarterState() {
         cost: 10,
         notes: "Great half-day stop on the way to Kyoto."
       }
+    ],
+    todos: [
+      {
+        id: "todo_jp_1",
+        title: "Book Shinkansen bullet train tickets",
+        category: "tickets",
+        priority: "high",
+        dueDate: "2026-10-01",
+        notes: "Reserve window seats on the Mt. Fuji side."
+      },
+      {
+        id: "todo_jp_2",
+        title: "Set up Japan eSIM / mobile data",
+        category: "documents",
+        priority: "high",
+        notes: "Activate right before landing at Haneda."
+      },
+      {
+        id: "todo_jp_3",
+        title: "Pack portable charger & power adapter",
+        category: "packing",
+        priority: "normal"
+      },
+      {
+        id: "todo_jp_4",
+        title: "Download offline Google Maps for Hiroshima & Kyoto",
+        category: "before",
+        done: true
+      }
     ]
   });
 
@@ -376,6 +440,26 @@ function createStarterState() {
         cost: 22,
         notes: "Alpine mountain coaster + feed the goats."
       }
+    ],
+    todos: [
+      {
+        id: "todo_rt_1",
+        title: "Check tire pressure & oil before drive",
+        category: "before",
+        priority: "high"
+      },
+      {
+        id: "todo_rt_2",
+        title: "Pack cooler, drinks & road snacks",
+        category: "packing",
+        priority: "normal"
+      },
+      {
+        id: "todo_rt_3",
+        title: "Download offline Spotify playlist & maps",
+        category: "before",
+        done: true
+      }
     ]
   });
 
@@ -401,8 +485,10 @@ export function normalizeState(raw) {
     : createStarterState().trips;
 
   const activeTrip = trips.find(t => t.id === raw.activeTripId) || trips[0];
-  const validTabs = ["trips", "itinerary", "stays", "budget"];
-  const rawTab = raw.ui?.activeTab === "places" ? "itinerary" : raw.ui?.activeTab;
+  const validTabs = ["trips", "itinerary", "todo", "budget"];
+  let rawTab = raw.ui?.activeTab;
+  if (rawTab === "places") rawTab = "itinerary";
+  if (rawTab === "stays") rawTab = "todo";
   const activeTab = validTabs.includes(rawTab) ? rawTab : "trips";
   const people = Array.isArray(raw.people) ? raw.people.map((p, i) => normalizePerson(p, i)) : [];
 
@@ -617,6 +703,50 @@ export function toggleStopStar(dayId, stopId) {
   commit();
 }
 
+export function toggleStopPerson(dayId, stopId, personId) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  const stop = day?.stops.find(s => s.id === stopId);
+  if (!stop || !personId) return;
+  if (!Array.isArray(stop.peopleIds)) stop.peopleIds = [];
+  if (stop.peopleIds.includes(personId)) {
+    stop.peopleIds = stop.peopleIds.filter(id => id !== personId);
+  } else {
+    stop.peopleIds = [...stop.peopleIds, personId];
+  }
+  commit();
+}
+
+export function addStopComment(dayId, stopId, { text, authorId = "", authorName = "", rating = 0 } = {}) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  const stop = day?.stops.find(s => s.id === stopId);
+  const cleanText = String(text || "").trim();
+  if (!stop || !cleanText) return null;
+  if (!Array.isArray(stop.comments)) stop.comments = [];
+  const person = authorId ? getPeople().find(p => p.id === authorId) : null;
+  const created = normalizeStopComment({
+    id: generateId("note"),
+    text: cleanText,
+    authorId: person ? person.id : "",
+    authorName: person ? person.name : String(authorName || "").trim(),
+    rating,
+    createdAt: new Date().toISOString()
+  });
+  stop.comments.unshift(created);
+  commit();
+  return created;
+}
+
+export function deleteStopComment(dayId, stopId, commentId) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  const stop = day?.stops.find(s => s.id === stopId);
+  if (!stop || !Array.isArray(stop.comments)) return;
+  stop.comments = stop.comments.filter(c => c.id !== commentId);
+  commit();
+}
+
 /* =====================================================================
    PEOPLE / TRAVELERS CRUD
    ===================================================================== */
@@ -657,6 +787,11 @@ export function deletePerson(personId) {
     t.flights.forEach(f => {
       if (Array.isArray(f.peopleIds)) {
         f.peopleIds = f.peopleIds.filter(id => id !== personId);
+      }
+    });
+    (t.todos || []).forEach(td => {
+      if (Array.isArray(td.peopleIds)) {
+        td.peopleIds = td.peopleIds.filter(id => id !== personId);
       }
     });
   });
@@ -756,6 +891,24 @@ export const deleteSuggestion = (id) => removeCollectionItem("suggestions", id);
 
 export const saveExpense = (data) => upsertCollectionItem("expenses", normalizeExpense, data);
 export const deleteExpense = (id) => removeCollectionItem("expenses", id);
+
+export const saveTodo = (data) => upsertCollectionItem("todos", normalizeTodo, data);
+export const deleteTodo = (id) => removeCollectionItem("todos", id);
+
+export function toggleTodo(todoId) {
+  const trip = getActiveTrip();
+  const item = trip?.todos?.find(t => t.id === todoId);
+  if (!item) return;
+  item.done = !item.done;
+  commit();
+}
+
+export function clearCompletedTodos() {
+  const trip = getActiveTrip();
+  if (!trip || !Array.isArray(trip.todos)) return;
+  trip.todos = trip.todos.filter(t => !t.done);
+  commit();
+}
 
 export function promoteSuggestionToDay(suggestionId, dayId) {
   const trip = getActiveTrip();

@@ -22,7 +22,7 @@ import { applyTripTheme } from "./themes.js";
 import { esc, toast } from "./utils.js";
 import { renderTripsView } from "./views/trips.js";
 import { renderItineraryView } from "./views/itinerary.js";
-import { renderStaysView } from "./views/stays.js";
+import { renderTodoView } from "./views/todo.js";
 import { renderBudgetView } from "./views/budget.js";
 
 const viewRoot = document.getElementById("app-view");
@@ -290,8 +290,8 @@ function renderActiveView(state, trip) {
     return;
   }
 
-  if (tab === "stays") {
-    renderStaysView(viewRoot, state, trip, modalApi);
+  if (tab === "todo") {
+    renderTodoView(viewRoot, state, trip, modalApi);
     return;
   }
 

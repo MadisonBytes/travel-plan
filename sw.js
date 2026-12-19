@@ -3,7 +3,7 @@
    Network-first for same-origin app shell so updates apply immediately
    when online, with automatic offline fallback on trips.
    ===================================================================== */
-const CACHE_NAME = "travel-atlas-v3";
+const CACHE_NAME = "travel-atlas-v5";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -22,7 +22,7 @@ const APP_SHELL = [
   "./js/google-links.js",
   "./js/views/trips.js",
   "./js/views/itinerary.js",
-  "./js/views/stays.js",
+  "./js/views/todo.js",
   "./js/views/budget.js"
 ];
 

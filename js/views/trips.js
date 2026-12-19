@@ -351,6 +351,8 @@ export function renderTripCoverHtml(trip, isEdit) {
   if (!trip) return "";
   const budget = computeTripBudget(trip);
   const totalStops = trip.days.reduce((sum, d) => sum + d.stops.length, 0);
+  const todos = Array.isArray(trip.todos) ? trip.todos : [];
+  const doneTodos = todos.filter(t => t.done).length;
   const cover = trip.coverImage || COVER_PRESETS[0].url;
 
   return `
@@ -368,7 +370,7 @@ export function renderTripCoverHtml(trip, isEdit) {
         <div class="trip-hero-stats">
           <span>${trip.days.length} ${trip.days.length === 1 ? "Day" : "Days"}</span>
           <span>${totalStops} ${totalStops === 1 ? "Stop" : "Stops"}</span>
-          <span>${trip.hotels.length} ${trip.hotels.length === 1 ? "Stay" : "Stays"}</span>
+          ${todos.length ? `<span>${doneTodos}/${todos.length} To-Dos</span>` : ""}
           <span>${esc(formatMoney(budget.estimated, trip.currency))}${budget.limit ? ` / ${esc(formatMoney(budget.limit, trip.currency))}` : ""}</span>
         </div>
       </div>

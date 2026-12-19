@@ -1,18 +1,22 @@
 import {
+  PERSON_COLORS,
   addDay,
+  addStopComment,
   deleteDay,
   deleteFlight,
   deleteStop,
+  deleteStopComment,
   getActiveDay,
   getFlightsForDay,
   getHotelsForDay,
   getPeople,
   moveStop,
+  savePerson,
   saveStop,
   selectDay,
+  toggleStopPerson,
   toggleStopStar,
-  updateDay,
-  updateTrip
+  updateDay
 } from "../store.js";
 import { autofillStopWithAI, getGeminiKey } from "../ai.js";
 import {
@@ -26,7 +30,6 @@ import {
   toast
 } from "../utils.js";
 import { openTripModal, renderTripCoverHtml } from "./trips.js";
-import { openFlightModal, openHotelModal } from "./stays.js";
 import { renderGoogleQuickFillHtml, wireGoogleQuickFill } from "../google-links.js";
 
 const STOP_CATEGORIES = [
@@ -39,8 +42,29 @@ const STOP_CATEGORIES = [
   { id: "hotel", label: "Stay / Hotel", icon: "🏨" }
 ];
 
-let priorityFilter = "all"; // "all" | "must" | "suggestion"
-let personFilter = "all";   // "all" | personId
+let activeDetailStop = null; // { tripId, dayId, stopId } | null
+let showInlineAddPerson = false;
+let inlinePersonColor = PERSON_COLORS[0];
+let newNoteRating = 0;
+let newNoteAuthorId = "";
+
+function formatCommentDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric"
+  });
+}
+
+function renderStarsDisplay(rating) {
+  if (!rating || rating < 1) return "";
+  const filled = "★".repeat(Math.min(5, rating));
+  const empty = "☆".repeat(Math.max(0, 5 - rating));
+  return `<span class="review-stars-display" aria-label="${rating} out of 5 stars">${filled}<span class="review-stars-empty">${empty}</span></span>`;
+}
 
 function getCatMeta(id) {
   return STOP_CATEGORIES.find(c => c.id === id) || STOP_CATEGORIES[0];
@@ -482,7 +506,6 @@ function renderDayFlights(trip, day, isEdit) {
             </div>
             ${isEdit ? `
               <div class="row" style="gap:6px; flex-shrink:0;">
-                <button type="button" class="btn btn-soft btn-sm" data-edit-day-flight="${esc(f.id)}">✎</button>
                 <button type="button" class="btn btn-danger btn-sm" data-delete-day-flight="${esc(f.id)}">✕</button>
               </div>
             ` : ""}
@@ -530,7 +553,6 @@ function renderDayHotels(trip, day, isEdit) {
               <div class="stop-links-row">
                 <a class="link-chip" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Directions</a>
                 ${webHref ? `<a class="link-chip" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer">🌐 Hotel Site</a>` : ""}
-                ${isEdit ? `<button type="button" class="btn btn-soft btn-sm" data-edit-day-hotel="${esc(hotel.id)}" style="margin-left:auto;">✎ Edit Stay</button>` : ""}
               </div>
             </div>
           </article>
@@ -541,37 +563,14 @@ function renderDayHotels(trip, day, isEdit) {
 }
 
 /* =====================================================================
-   TIMELINE & SCHEDULE TABLE STOPS
+   TIMELINE STOPS
    ===================================================================== */
-function filterStops(stops) {
-  return stops.filter(s => {
-    if (priorityFilter === "must" && !s.starred) return false;
-    if (priorityFilter === "suggestion" && s.starred) return false;
-    if (personFilter !== "all") {
-      // Show stops assigned to this person OR unassigned ("Everyone") stops
-      if (Array.isArray(s.peopleIds) && s.peopleIds.length > 0 && !s.peopleIds.includes(personFilter)) {
-        return false;
-      }
-    }
-    return true;
-  });
-}
-
 function renderTimelineStops(trip, day, stops, isEdit) {
-  if (!day.stops.length) {
-    return `
-      <div class="empty-state">
-        <h3>No stops planned for ${esc(day.label)}</h3>
-        <p class="small">${isEdit ? "Tap + Stop to build your route (or use AI Auto-Fill)." : "Switch to Edit mode to add stops, photos, and Google Maps links."}</p>
-      </div>
-    `;
-  }
-
   if (!stops.length) {
     return `
       <div class="empty-state">
-        <h3>No stops match this filter</h3>
-        <p class="small">Try switching back to "All" to see every stop on ${esc(day.label)}.</p>
+        <h3>No stops planned for ${esc(day.label)}</h3>
+        <p class="small">${isEdit ? "Tap + Add to build your route (or use AI Auto-Fill)." : "Switch to Edit mode to add stops, photos, and Google Maps links."}</p>
       </div>
     `;
   }
@@ -583,13 +582,14 @@ function renderTimelineStops(trip, day, stops, isEdit) {
         const mapHref = buildMapUrl(s.mapLink || s.title, day.city || trip.destination);
         const webHref = sanitizeUrl(s.website);
         const origIdx = day.stops.findIndex(x => x.id === s.id);
+        const noteCount = Array.isArray(s.comments) ? s.comments.length : 0;
         return `
           <div class="timeline-item">
             <div class="timeline-rail">
               <span class="timeline-dot ${s.starred ? "must" : "suggestion"}"></span>
               ${idx < stops.length - 1 ? `<span class="timeline-line"></span>` : ""}
             </div>
-            <article class="stop-card card ${s.starred ? "is-must" : "is-suggestion"}">
+            <article class="stop-card stop-card-clickable card ${s.starred ? "is-must" : "is-suggestion"}" data-open-stop="${esc(s.id)}">
               <div class="row-between" style="margin-bottom:6px; gap:8px;">
                 <div class="row" style="gap:6px; flex-wrap:wrap;">
                   ${s.duration ? `<span class="stop-duration-tag" style="margin-bottom:0;">🚗 ${esc(s.duration)}</span>` : ""}
@@ -609,13 +609,12 @@ function renderTimelineStops(trip, day, stops, isEdit) {
               </div>
 
               <div class="stop-card-body">
-                <a class="stop-medallion" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer" title="Open in Google Maps">
+                <div class="stop-medallion">
                   ${s.image
                     ? `<img src="${esc(s.image)}" alt="${esc(s.title)}" loading="lazy" />`
                     : `<span class="stop-medallion-fallback">${cat.icon}</span>`
                   }
-                  <span class="map-pin-badge" aria-hidden="true">📍</span>
-                </a>
+                </div>
 
                 <div class="stop-info">
                   <div class="stop-meta-row">
@@ -629,6 +628,7 @@ function renderTimelineStops(trip, day, stops, isEdit) {
                   <div class="stop-links-row">
                     <a class="link-chip" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Maps</a>
                     ${webHref ? `<a class="link-chip" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer">🌐 Website</a>` : ""}
+                    ${noteCount > 0 ? `<span class="stop-note-count-chip">💬 ${noteCount} ${noteCount === 1 ? "note" : "notes"}</span>` : ""}
                   </div>
                 </div>
               </div>
@@ -649,88 +649,367 @@ function renderTimelineStops(trip, day, stops, isEdit) {
   `;
 }
 
-function renderScheduleStops(trip, day, stops, isEdit) {
-  if (!day.stops.length) {
-    return `
-      <div class="empty-state">
-        <h3>No stops planned for ${esc(day.label)}</h3>
-        <p class="small">${isEdit ? "Tap + Stop to fill in your schedule." : "Switch to Edit mode to add schedule items."}</p>
-      </div>
-    `;
+/* =====================================================================
+   FULL-PAGE STOP DETAIL VIEW
+   ===================================================================== */
+function renderStopDetailPage(container, state, trip, day, stop, modalApi) {
+  const isEdit = state.ui.mode === "edit";
+  const cat = getCatMeta(stop.category);
+  const mapHref = buildMapUrl(stop.mapLink || stop.title, day.city || trip.destination);
+  const webHref = sanitizeUrl(stop.website);
+  const people = getPeople();
+  const assignedIds = new Set(stop.peopleIds || []);
+  const comments = Array.isArray(stop.comments) ? stop.comments : [];
+
+  if (newNoteAuthorId && !people.some(p => p.id === newNoteAuthorId)) {
+    newNoteAuthorId = "";
   }
 
-  if (!stops.length) {
-    return `
-      <div class="empty-state">
-        <h3>No stops match this filter</h3>
-        <p class="small">Try switching back to "All" to see every stop on ${esc(day.label)}.</p>
+  container.innerHTML = `
+    <div class="stack stop-detail-page">
+      <!-- Top Bar: Back + Actions -->
+      <div class="row-between stop-detail-topbar">
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-detail-back">
+          &larr; Back to ${esc(day.label)}
+        </button>
+        <div class="row" style="gap:6px;">
+          <button
+            type="button"
+            class="btn btn-sm ${stop.starred ? "btn-star-active" : "btn-ghost"}"
+            id="btn-detail-star"
+            title="${stop.starred ? "Starred as Must-Do" : "Mark as Must-Do"}"
+          >
+            ${stop.starred ? "★ Must-Do" : "☆ Suggestion"}
+          </button>
+          ${isEdit ? `
+            <button type="button" class="btn btn-soft btn-sm" id="btn-detail-edit">✎ Edit</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-detail-delete" title="Delete stop">✕</button>
+          ` : ""}
+        </div>
       </div>
-    `;
-  }
 
-  return `
-    <div class="card schedule-card">
-      <div class="schedule-table-wrap">
-        <table class="schedule-table">
-          <thead>
-            <tr>
-              <th style="width:36px;">★</th>
-              <th style="width:42px;">Map</th>
-              <th style="width:76px;">Time</th>
-              <th>Activity</th>
-              <th style="width:88px; text-align:right;">Cost / Link</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${stops.map((s) => {
-              const cat = getCatMeta(s.category);
-              const mapHref = buildMapUrl(s.mapLink || s.title, day.city || trip.destination);
-              const webHref = sanitizeUrl(s.website);
-              const origIdx = day.stops.findIndex(x => x.id === s.id);
+      <!-- Hero Photo / Banner (no hyperlink) -->
+      ${stop.image ? `
+        <div class="stop-detail-hero">
+          <img src="${esc(stop.image)}" alt="${esc(stop.title)}" />
+          <div class="stop-detail-hero-scrim"></div>
+          <div class="stop-detail-hero-badges">
+            <span class="stop-detail-cat-badge">${cat.icon} ${esc(cat.label)}</span>
+            ${day.city ? `<span class="stop-detail-cat-badge">📍 ${esc(day.city)}</span>` : ""}
+          </div>
+        </div>
+      ` : `
+        <div class="stop-detail-hero stop-detail-hero-empty">
+          <span class="stop-detail-hero-icon">${cat.icon}</span>
+          <div class="stop-detail-hero-badges">
+            <span class="stop-detail-cat-badge">${cat.icon} ${esc(cat.label)}</span>
+            ${day.city ? `<span class="stop-detail-cat-badge">📍 ${esc(day.city)}</span>` : ""}
+          </div>
+        </div>
+      `}
+
+      <!-- Main Details Card -->
+      <section class="card stack" style="gap:12px;">
+        <div>
+          <div class="stop-meta-row" style="margin-bottom:6px;">
+            ${stop.time ? `<span class="stop-time" style="font-size:13px;">🕒 ${esc(stop.time)}</span>` : ""}
+            ${stop.duration ? `<span class="pill">🚗 ${esc(stop.duration)}</span>` : ""}
+            ${stop.cost > 0 ? `<span class="pill pill-accent">${esc(formatMoney(stop.cost, trip.currency))}${stop.paid ? " • Paid ✓" : ""}</span>` : ""}
+          </div>
+          <h2 class="stop-detail-title">${esc(stop.title)}</h2>
+          <p class="small muted">
+            ${esc([day.label, day.date ? formatShortDate(day.date) : "", day.title].filter(Boolean).join(" • "))}
+          </p>
+        </div>
+
+        <div class="stop-links-row" style="margin-top:0;">
+          <a class="btn btn-soft btn-sm" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Open in Google Maps</a>
+          ${webHref ? `<a class="btn btn-ghost btn-sm" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer">🌐 Visit Website</a>` : ""}
+        </div>
+
+        ${stop.notes ? `
+          <div class="stop-detail-overview">
+            <strong class="small muted" style="display:block; margin-bottom:4px;">Overview</strong>
+            <p class="stop-detail-overview-text">${esc(stop.notes)}</p>
+          </div>
+        ` : ""}
+      </section>
+
+      <!-- Travelers / People Section (works in BOTH Preview and Edit mode) -->
+      <section class="card stack" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h3 class="stop-detail-section-title">People</h3>
+            <p class="small muted">
+              ${assignedIds.size === 0
+                ? "Everyone is included. Tap a person to assign specific travelers."
+                : `${assignedIds.size} ${assignedIds.size === 1 ? "person" : "people"} assigned. Tap to toggle.`}
+            </p>
+          </div>
+          <button type="button" class="btn btn-soft btn-sm" id="btn-detail-toggle-add-person">
+            ${showInlineAddPerson ? "Close" : "+ Add Person"}
+          </button>
+        </div>
+
+        ${people.length ? `
+          <div class="people-picker-row">
+            ${people.map(p => `
+              <button
+                type="button"
+                class="person-chip ${assignedIds.has(p.id) ? "active" : ""}"
+                style="--person-color:${esc(p.color)};"
+                data-detail-toggle-person="${esc(p.id)}"
+              >
+                <span class="person-dot"></span>${esc(p.name)}
+              </button>
+            `).join("")}
+          </div>
+        ` : `
+          <p class="small muted">No people added yet. Tap "+ Add Person" to add a traveler right here.</p>
+        `}
+
+        ${showInlineAddPerson ? `
+          <form id="detail-add-person-form" class="inline-person-form stack" style="gap:10px;">
+            <div class="row">
+              <input
+                id="detail-new-person-name"
+                class="control"
+                placeholder="Person's name (e.g. Madison, Alex…)"
+                autocomplete="off"
+                required
+              />
+              <button type="submit" class="btn btn-primary btn-sm" style="white-space:nowrap;">Add</button>
+            </div>
+            <div class="person-color-picker">
+              ${PERSON_COLORS.map(c => `
+                <button
+                  type="button"
+                  class="person-swatch ${inlinePersonColor === c ? "active" : ""}"
+                  style="background:${c};"
+                  data-detail-pick-color="${c}"
+                  aria-label="Color ${c}"
+                ></button>
+              `).join("")}
+            </div>
+          </form>
+        ` : ""}
+      </section>
+
+      <!-- Personal Notes / Reviews Section (works in BOTH Preview and Edit mode) -->
+      <section class="card stack" style="gap:14px;">
+        <div class="row-between">
+          <div>
+            <h3 class="stop-detail-section-title">
+              Personal Notes
+              ${comments.length ? `<span class="pill" style="margin-left:6px;">${comments.length}</span>` : ""}
+            </h3>
+            <p class="small muted">Jot down personal notes, tips, or mini-reviews for this spot.</p>
+          </div>
+        </div>
+
+        <!-- Add Note Composer -->
+        <form id="detail-note-form" class="note-composer stack" style="gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="row" style="gap:6px;">
+              <span class="small muted">Rating:</span>
+              <div class="review-star-picker" role="group" aria-label="Optional rating">
+                ${[1, 2, 3, 4, 5].map(n => `
+                  <button
+                    type="button"
+                    class="review-star-btn ${n <= newNoteRating ? "active" : ""}"
+                    data-pick-rating="${n}"
+                    title="${n} ${n === 1 ? "star" : "stars"}"
+                    aria-label="${n} ${n === 1 ? "star" : "stars"}"
+                  >${n <= newNoteRating ? "★" : "☆"}</button>
+                `).join("")}
+              </div>
+              ${newNoteRating > 0 ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-clear-rating" style="padding:2px 7px; font-size:11px;">Clear</button>` : ""}
+            </div>
+
+            ${people.length ? `
+              <select id="detail-note-author" class="control note-author-select" aria-label="Note author">
+                <option value="">Personal Note</option>
+                ${people.map(p => `
+                  <option value="${esc(p.id)}" ${newNoteAuthorId === p.id ? "selected" : ""}>By ${esc(p.name)}</option>
+                `).join("")}
+              </select>
+            ` : ""}
+          </div>
+
+          <textarea
+            id="detail-note-text"
+            class="control"
+            placeholder="Write a personal note, review, must-try dish, or reminder…"
+            rows="3"
+          ></textarea>
+
+          <div class="row" style="justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary btn-sm">Post Note</button>
+          </div>
+        </form>
+
+        <!-- Notes Feed -->
+        ${comments.length ? `
+          <div class="notes-feed stack" style="gap:10px;">
+            ${comments.map(c => {
+              const authorPerson = c.authorId ? people.find(p => p.id === c.authorId) : null;
+              const displayName = authorPerson?.name || c.authorName || "Personal Note";
+              const avatarColor = authorPerson?.color || "";
+              const initial = authorPerson?.name ? authorPerson.name.trim().charAt(0).toUpperCase() : "";
+              const dateLabel = formatCommentDate(c.createdAt);
               return `
-                <tr class="${s.starred ? "sched-row-must" : "sched-row-suggestion"}">
-                  <td>
+                <article class="note-review-card">
+                  <div class="row-between" style="align-items:flex-start; gap:8px;">
+                    <div class="row" style="gap:10px; min-width:0;">
+                      <div class="note-avatar" ${avatarColor ? `style="background:${esc(avatarColor)}; color:#ffffff;"` : ""}>
+                        ${initial ? esc(initial) : "📝"}
+                      </div>
+                      <div style="min-width:0;">
+                        <div class="note-author-name">${esc(displayName)}</div>
+                        <div class="row" style="gap:8px; flex-wrap:wrap;">
+                          ${c.rating > 0 ? renderStarsDisplay(c.rating) : ""}
+                          ${dateLabel ? `<span class="small muted">${esc(dateLabel)}</span>` : ""}
+                        </div>
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      class="star-toggle-btn ${s.starred ? "starred" : ""}"
-                      data-toggle-star="${esc(s.id)}"
-                      title="${s.starred ? "Must-Do" : "Suggestion"}"
-                    >${s.starred ? "★" : "☆"}</button>
-                  </td>
-                  <td>
-                    <a class="sched-pin-link" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer" title="Open in Google Maps">
-                      ${s.image ? `<img src="${esc(s.image)}" alt="" class="sched-thumb" />` : `<span>📍</span>`}
-                    </a>
-                  </td>
-                  <td class="sched-time">
-                    <div>${esc(s.time || "—")}</div>
-                    ${s.duration ? `<div class="small muted">${esc(s.duration)}</div>` : ""}
-                  </td>
-                  <td>
-                    <div class="sched-title">${esc(s.title)}</div>
-                    ${renderPeopleBadgesHtml(s.peopleIds)}
-                    ${s.notes ? `<div class="small muted">${esc(s.notes)}</div>` : ""}
-                    ${isEdit ? `
-                      <div class="row" style="margin-top:6px; flex-wrap:wrap;">
-                        <button type="button" class="btn btn-ghost btn-sm" data-move-stop="${esc(s.id)}" data-dir="-1" ${origIdx <= 0 ? "disabled" : ""}>↑</button>
-                        <button type="button" class="btn btn-ghost btn-sm" data-move-stop="${esc(s.id)}" data-dir="1" ${origIdx >= day.stops.length - 1 ? "disabled" : ""}>↓</button>
-                        <button type="button" class="btn btn-soft btn-sm" data-edit-stop="${esc(s.id)}">✎</button>
-                        <button type="button" class="btn btn-danger btn-sm" data-delete-stop="${esc(s.id)}">✕</button>
-                      </div>
-                    ` : ""}
-                  </td>
-                  <td style="text-align:right; vertical-align:top;">
-                    ${s.cost > 0 ? `<div class="sched-cost">${esc(formatMoney(s.cost, trip.currency))}</div>` : ""}
-                    ${webHref ? `<a class="sched-web" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer" title="Website">🌐</a>` : `<span class="small muted">${cat.icon}</span>`}
-                  </td>
-                </tr>
+                      class="note-delete-btn"
+                      data-delete-note="${esc(c.id)}"
+                      title="Delete note"
+                      aria-label="Delete note"
+                    >&times;</button>
+                  </div>
+                  <p class="note-review-body">${esc(c.text)}</p>
+                </article>
               `;
             }).join("")}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        ` : `
+          <div class="notes-empty">
+            <p class="small muted">No personal notes yet. Add one above!</p>
+          </div>
+        `}
+      </section>
     </div>
   `;
+
+  // Wire Detail Page Events
+  container.querySelector("#btn-detail-back")?.addEventListener("click", () => {
+    activeDetailStop = null;
+    showInlineAddPerson = false;
+    newNoteRating = 0;
+    renderItineraryView(container, state, trip, modalApi);
+  });
+
+  container.querySelector("#btn-detail-star")?.addEventListener("click", () => {
+    toggleStopStar(day.id, stop.id);
+  });
+
+  container.querySelector("#btn-detail-edit")?.addEventListener("click", () => {
+    openStopModal(trip, day, stop, modalApi);
+  });
+
+  container.querySelector("#btn-detail-delete")?.addEventListener("click", () => {
+    if (confirm(`Remove "${stop.title}"?`)) {
+      activeDetailStop = null;
+      deleteStop(day.id, stop.id);
+      toast("Stop removed");
+    }
+  });
+
+  container.querySelectorAll("[data-detail-toggle-person]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      toggleStopPerson(day.id, stop.id, btn.dataset.detailTogglePerson);
+    });
+  });
+
+  container.querySelector("#btn-detail-toggle-add-person")?.addEventListener("click", () => {
+    showInlineAddPerson = !showInlineAddPerson;
+    if (showInlineAddPerson) {
+      inlinePersonColor = PERSON_COLORS[getPeople().length % PERSON_COLORS.length];
+    }
+    renderStopDetailPage(container, state, trip, day, stop, modalApi);
+    if (showInlineAddPerson) {
+      container.querySelector("#detail-new-person-name")?.focus();
+    }
+  });
+
+  container.querySelectorAll("[data-detail-pick-color]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      inlinePersonColor = btn.dataset.detailPickColor;
+      container.querySelectorAll("[data-detail-pick-color]").forEach(b => {
+        b.classList.toggle("active", b === btn);
+      });
+    });
+  });
+
+  container.querySelector("#detail-add-person-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const nameInput = container.querySelector("#detail-new-person-name");
+    const name = (nameInput?.value || "").trim();
+    if (!name) {
+      toast("Enter a name first", true);
+      return;
+    }
+    const created = savePerson({ name, color: inlinePersonColor });
+    showInlineAddPerson = false;
+    if (created) {
+      toggleStopPerson(day.id, stop.id, created.id);
+    }
+    toast(`Added ${name}`);
+  });
+
+  container.querySelectorAll("[data-pick-rating]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const picked = Number(btn.dataset.pickRating);
+      newNoteRating = newNoteRating === picked ? 0 : picked;
+      const draft = container.querySelector("#detail-note-text")?.value || "";
+      renderStopDetailPage(container, state, trip, day, stop, modalApi);
+      const nextText = container.querySelector("#detail-note-text");
+      if (nextText) nextText.value = draft;
+    });
+  });
+
+  container.querySelector("#btn-clear-rating")?.addEventListener("click", () => {
+    newNoteRating = 0;
+    const draft = container.querySelector("#detail-note-text")?.value || "";
+    renderStopDetailPage(container, state, trip, day, stop, modalApi);
+    const nextText = container.querySelector("#detail-note-text");
+    if (nextText) nextText.value = draft;
+  });
+
+  container.querySelector("#detail-note-author")?.addEventListener("change", (e) => {
+    newNoteAuthorId = e.target.value;
+  });
+
+  container.querySelector("#detail-note-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const textEl = container.querySelector("#detail-note-text");
+    const text = (textEl?.value || "").trim();
+    if (!text) {
+      toast("Write a note first", true);
+      textEl?.focus();
+      return;
+    }
+    const authorId = container.querySelector("#detail-note-author")?.value || "";
+    addStopComment(day.id, stop.id, {
+      text,
+      authorId,
+      rating: newNoteRating
+    });
+    newNoteRating = 0;
+    toast("Note added");
+  });
+
+  container.querySelectorAll("[data-delete-note]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (confirm("Delete this personal note?")) {
+        deleteStopComment(day.id, stop.id, btn.dataset.deleteNote);
+        toast("Note deleted");
+      }
+    });
+  });
 }
 
 /* =====================================================================
@@ -742,17 +1021,21 @@ export function renderItineraryView(container, state, trip, modalApi) {
     return;
   }
 
-  const isEdit = state.ui.mode === "edit";
-  const day = getActiveDay(trip);
-  const layout = trip.dayLayout === "schedule" ? "schedule" : "timeline";
-  const people = getPeople();
-  if (personFilter !== "all" && !people.some(p => p.id === personFilter)) {
-    personFilter = "all";
+  // If a stop detail page is open for this trip, render it full-page
+  if (activeDetailStop && activeDetailStop.tripId === trip.id) {
+    const detailDay = trip.days.find(d => d.id === activeDetailStop.dayId);
+    const detailStop = detailDay?.stops.find(s => s.id === activeDetailStop.stopId);
+    if (detailDay && detailStop) {
+      renderStopDetailPage(container, state, trip, detailDay, detailStop, modalApi);
+      return;
+    }
+    activeDetailStop = null;
+  } else if (activeDetailStop) {
+    activeDetailStop = null;
   }
 
-  const mustCount = day.stops.filter(s => s.starred).length;
-  const suggestionCount = day.stops.length - mustCount;
-  const visibleStops = filterStops(day.stops);
+  const isEdit = state.ui.mode === "edit";
+  const day = getActiveDay(trip);
 
   container.innerHTML = `
     <div class="stack">
@@ -770,34 +1053,24 @@ export function renderItineraryView(container, state, trip, modalApi) {
 
       <!-- Active Day Header & Controls -->
       <div class="card day-header-card">
-        <div class="row-between" style="flex-wrap:wrap;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
           <div>
             <h3 class="section-title">${esc(day.title || day.label)}</h3>
             <p class="small muted">
               ${esc([day.label, day.date ? formatShortDate(day.date) : "", day.city].filter(Boolean).join(" • "))}
             </p>
           </div>
-          <div class="row">
-            <div class="layout-switch" role="group" aria-label="Day layout">
-              <button type="button" class="layout-btn ${layout === "timeline" ? "active" : ""}" data-layout="timeline" title="Visual Route Timeline">Timeline</button>
-              <button type="button" class="layout-btn ${layout === "schedule" ? "active" : ""}" data-layout="schedule" title="Compact Schedule Table">Table</button>
+          ${isEdit ? `
+            <div class="row" style="flex-wrap:wrap; gap:6px;">
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-edit-day">✎ Day</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-add-stop">+ Add</button>
             </div>
-          </div>
+          ` : ""}
         </div>
 
-        ${(day.totalDrive || isEdit) ? `
-          <div class="row-between" style="margin-top:10px; flex-wrap:wrap; gap:8px;">
-            <div>
-              ${day.totalDrive ? `<span class="pill pill-accent">🚗 Total Drive: ${esc(day.totalDrive)}</span>` : ""}
-            </div>
-            ${isEdit ? `
-              <div class="row" style="flex-wrap:wrap; gap:6px;">
-                <button type="button" class="btn btn-ghost btn-sm" id="btn-edit-day">✎ Day</button>
-                <button type="button" class="btn btn-soft btn-sm" id="btn-add-day-flight">+ Flight</button>
-                <button type="button" class="btn btn-soft btn-sm" id="btn-add-day-hotel">+ Hotel</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-add-stop">+ Stop</button>
-              </div>
-            ` : ""}
+        ${day.totalDrive ? `
+          <div style="margin-top:10px;">
+            <span class="pill pill-accent">🚗 Total Drive: ${esc(day.totalDrive)}</span>
           </div>
         ` : ""}
       </div>
@@ -805,37 +1078,8 @@ export function renderItineraryView(container, state, trip, modalApi) {
       <!-- Flights for this Day -->
       ${renderDayFlights(trip, day, isEdit)}
 
-      <!-- Priority & Traveler Filters -->
-      ${(day.stops.length > 0 || people.length > 0) ? `
-        <div class="itinerary-filter-bar">
-          <div class="filter-chips-group">
-            <button type="button" class="filter-chip ${priorityFilter === "all" ? "active" : ""}" data-filter-priority="all">All (${day.stops.length})</button>
-            <button type="button" class="filter-chip ${priorityFilter === "must" ? "active" : ""}" data-filter-priority="must">★ Musts (${mustCount})</button>
-            <button type="button" class="filter-chip ${priorityFilter === "suggestion" ? "active" : ""}" data-filter-priority="suggestion">☆ Ideas (${suggestionCount})</button>
-          </div>
-          ${people.length ? `
-            <div class="filter-chips-group">
-              <button type="button" class="filter-chip ${personFilter === "all" ? "active" : ""}" data-filter-person="all">Everyone</button>
-              ${people.map(p => `
-                <button
-                  type="button"
-                  class="filter-chip person-filter-chip ${personFilter === p.id ? "active" : ""}"
-                  style="--person-color:${esc(p.color)};"
-                  data-filter-person="${esc(p.id)}"
-                >
-                  <span class="person-dot"></span>${esc(p.name)}
-                </button>
-              `).join("")}
-            </div>
-          ` : ""}
-        </div>
-      ` : ""}
-
-      <!-- Day Stops (Timeline or Schedule) -->
-      ${layout === "schedule"
-        ? renderScheduleStops(trip, day, visibleStops, isEdit)
-        : renderTimelineStops(trip, day, visibleStops, isEdit)
-      }
+      <!-- Day Stops (Timeline Only) -->
+      ${renderTimelineStops(trip, day, day.stops, isEdit)}
 
       <!-- Hotels / Stays Covering this Day -->
       ${renderDayHotels(trip, day, isEdit)}
@@ -856,40 +1100,12 @@ export function renderItineraryView(container, state, trip, modalApi) {
     toast("Added new day");
   });
 
-  container.querySelectorAll("[data-layout]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      updateTrip(trip.id, { dayLayout: btn.dataset.layout });
-    });
-  });
-
   container.querySelector("#btn-edit-day")?.addEventListener("click", () => {
     openDayModal(trip, day, modalApi);
   });
 
   container.querySelector("#btn-add-stop")?.addEventListener("click", () => {
     openStopModal(trip, day, null, modalApi);
-  });
-
-  container.querySelector("#btn-add-day-hotel")?.addEventListener("click", () => {
-    openHotelModal(trip, null, modalApi, { defaultDay: day });
-  });
-
-  container.querySelector("#btn-add-day-flight")?.addEventListener("click", () => {
-    openFlightModal(trip, null, modalApi, { defaultDay: day });
-  });
-
-  container.querySelectorAll("[data-edit-day-hotel]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const target = trip.hotels.find(h => h.id === btn.dataset.editDayHotel);
-      if (target) openHotelModal(trip, target, modalApi, { defaultDay: day });
-    });
-  });
-
-  container.querySelectorAll("[data-edit-day-flight]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const target = trip.flights.find(f => f.id === btn.dataset.editDayFlight);
-      if (target) openFlightModal(trip, target, modalApi, { defaultDay: day });
-    });
   });
 
   container.querySelectorAll("[data-delete-day-flight]").forEach(btn => {
@@ -902,17 +1118,18 @@ export function renderItineraryView(container, state, trip, modalApi) {
     });
   });
 
-  container.querySelectorAll("[data-filter-priority]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      priorityFilter = btn.dataset.filterPriority;
+  container.querySelectorAll("[data-open-stop]").forEach(card => {
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("a, button")) return;
+      activeDetailStop = {
+        tripId: trip.id,
+        dayId: day.id,
+        stopId: card.dataset.openStop
+      };
+      showInlineAddPerson = false;
+      newNoteRating = 0;
       renderItineraryView(container, state, trip, modalApi);
-    });
-  });
-
-  container.querySelectorAll("[data-filter-person]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      personFilter = btn.dataset.filterPerson;
-      renderItineraryView(container, state, trip, modalApi);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     });
   });
 
