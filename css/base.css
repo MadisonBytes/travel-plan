@@ -62,30 +62,148 @@ body.modal-open {
 }
 
 /* =====================================================================
-   SHARED PASSWORD GATE
+   SHARED PASSWORD GATE (FULL-PAGE LOGIN)
    ===================================================================== */
+body.app-locked {
+  overflow: hidden;
+}
+
+body.app-locked .ios-navbar,
+body.app-locked .page {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .lock-screen {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: var(--bg-canvas);
+  background:
+    radial-gradient(circle at 20% 15%, rgba(0, 122, 255, 0.08), transparent 45%),
+    radial-gradient(circle at 80% 85%, rgba(13, 148, 136, 0.08), transparent 45%),
+    var(--bg-canvas);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 24px 20px;
 }
 
 .lock-card {
   width: 100%;
   max-width: 390px;
   background: var(--bg-surface);
-  border-radius: 24px;
-  padding: 26px 22px;
-  box-shadow: var(--shadow-sheet);
+  border: 0.5px solid var(--separator);
+  border-radius: 26px;
+  padding: 32px 26px 26px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.09), 0 2px 8px rgba(0, 0, 0, 0.04);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
   text-align: center;
+  animation: lockFadeIn 0.24s ease-out;
+}
+
+@keyframes lockFadeIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes lockShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.lock-card.shake {
+  animation: lockShake 0.34s ease;
+}
+
+.lock-badge {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  margin: 0 auto;
+  background: linear-gradient(145deg, #1c1c1e 0%, #2c2c2e 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+}
+
+.lock-header h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+
+.lock-header p {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-wrap .control {
+  padding-right: 44px;
+  min-height: 46px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 6px;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.14s, background 0.14s;
+}
+
+.password-toggle-btn:hover {
+  background: var(--bg-fill-secondary);
+  color: var(--text-primary);
+}
+
+.lock-error {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--danger);
+  text-align: left;
+}
+
+.lock-submit-btn {
+  width: 100%;
+  min-height: 46px;
+  font-size: 15px;
+  font-weight: 700;
+  border-radius: 13px;
+}
+
+.lock-footer {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 /* =====================================================================

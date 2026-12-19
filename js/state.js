@@ -178,38 +178,6 @@ async function pushCloud() {
   }
 }
 
-/* =====================================================================
-   PASSWORD GATE (SAVED ON DEVICE ONCE ENTERED)
-   ===================================================================== */
-export function isPasswordUnlocked() {
-  return localStorage.getItem(PASSWORD_UNLOCKED_KEY) === "1";
-}
-
-export function applyGateVisibility() {
-  document.getElementById("password-gate")?.classList.toggle("hidden", isPasswordUnlocked());
-}
-
-export function unlockWithPassword(input) {
-  const val = String(input || "").trim();
-  if (!val) return false;
-  if (APP_PASSWORD && val !== APP_PASSWORD) return false;
-  localStorage.setItem(PASSWORD_UNLOCKED_KEY, "1");
-  applyGateVisibility();
-  bindCloudSync();
-  return true;
-}
-
-export function lockDevice() {
-  localStorage.removeItem(PASSWORD_UNLOCKED_KEY);
-  if (unsubscribeSnapshot) {
-    unsubscribeSnapshot();
-    unsubscribeSnapshot = null;
-  }
-  cloudConnected = false;
-  setSyncStatus("", "Local");
-  applyGateVisibility();
-}
-
 function scheduleCloudSave() {
   if (isApplyingRemote || !isFirebaseConfigured || !cloudConnected) return;
   setSyncStatus("saving", "Saving…");
@@ -282,7 +250,12 @@ export function isPasswordUnlocked() {
 }
 
 export function applyGateVisibility() {
-  document.getElementById("password-gate")?.classList.toggle("hidden", isPasswordUnlocked());
+  const unlocked = isPasswordUnlocked();
+  document.getElementById("password-gate")?.classList.toggle("hidden", unlocked);
+  document.body.classList.toggle("app-locked", !unlocked);
+  if (!unlocked) {
+    setTimeout(() => document.getElementById("gate-password-input")?.focus(), 40);
+  }
 }
 
 export function unlockWithPassword(input) {

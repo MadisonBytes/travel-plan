@@ -197,16 +197,44 @@ function openActivityModal(activityId = null) {
 
 function wireEvents() {
   // Password gate
-  document.getElementById("password-gate-form")?.addEventListener("submit", (e) => {
+  const gateForm = document.getElementById("password-gate-form");
+  const gateInput = document.getElementById("gate-password-input");
+  const gateError = document.getElementById("gate-password-error");
+  const togglePwdBtn = document.getElementById("toggle-password-visibility");
+
+  togglePwdBtn?.addEventListener("click", () => {
+    if (!gateInput) return;
+    const showing = gateInput.type === "text";
+    gateInput.type = showing ? "password" : "text";
+    togglePwdBtn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+    togglePwdBtn.setAttribute("title", showing ? "Show password" : "Hide password");
+  });
+
+  gateInput?.addEventListener("input", () => {
+    gateError?.classList.add("hidden");
+  });
+
+  gateForm?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const input = document.getElementById("gate-password-input");
-    const ok = unlockWithPassword(input?.value || "");
+    const raw = (gateInput?.value || "").trim();
+    const ok = unlockWithPassword(raw);
     if (!ok) {
-      toast("Incorrect password", true);
-      input?.select();
+      if (gateError) {
+        gateError.textContent = raw ? "Incorrect password. Please try again." : "Please enter your password.";
+        gateError.classList.remove("hidden");
+      }
+      gateForm.classList.remove("shake");
+      void gateForm.offsetWidth;
+      gateForm.classList.add("shake");
+      gateInput?.focus();
+      gateInput?.select();
       return;
     }
-    if (input) input.value = "";
+    if (gateError) gateError.classList.add("hidden");
+    if (gateInput) {
+      gateInput.value = "";
+      gateInput.type = "password";
+    }
   });
 
   document.getElementById("btn-lock-device")?.addEventListener("click", () => {

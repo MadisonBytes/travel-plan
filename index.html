@@ -10,28 +10,46 @@
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/app.css" />
 </head>
-<body>
+<body class="app-locked">
 
   <!-- Password Gate (Saved on Device Once Entered) -->
-  <div id="password-gate" class="lock-screen">
-    <form id="password-gate-form" class="lock-card">
-      <div class="app-icon" style="width:48px; height:48px; border-radius:14px; margin:0 auto;">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <div id="password-gate" class="lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <form id="password-gate-form" class="lock-card" novalidate>
+      <div class="lock-badge" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/>
           <circle cx="12" cy="10" r="2.5" fill="#10b981" stroke="none"/>
         </svg>
       </div>
-      <div>
-        <h2 style="margin:0; font-size:21px; font-weight:800; letter-spacing:-0.02em;">Travel Plan</h2>
-        <p style="margin:4px 0 0; font-size:13px; color:var(--text-muted);">
-          Enter your password once to unlock and remember this device.
-        </p>
+      <div class="lock-header">
+        <h2 id="lock-title">Travel Plan</h2>
+        <p>Enter your password to access your itinerary. This device will stay unlocked.</p>
       </div>
       <div class="field" style="text-align:left;">
         <label for="gate-password-input">Password</label>
-        <input type="password" id="gate-password-input" class="control" placeholder="Enter password…" required autocomplete="current-password" />
+        <div class="password-input-wrap">
+          <input type="password" id="gate-password-input" class="control" placeholder="Enter password" required autocomplete="current-password" />
+          <button type="button" id="toggle-password-visibility" class="password-toggle-btn" aria-label="Show password" title="Show password">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+        <p id="gate-password-error" class="lock-error hidden"></p>
       </div>
-      <button type="submit" class="btn btn-blue" style="width:100%;">Unlock</button>
+      <button type="submit" class="btn btn-blue lock-submit-btn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+          <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+        </svg>
+        <span>Unlock Itinerary</span>
+      </button>
+      <p class="lock-footer">
+        <span>Private workspace</span>
+        <span>&bull;</span>
+        <span>Synced via Firebase</span>
+      </p>
     </form>
   </div>
 
