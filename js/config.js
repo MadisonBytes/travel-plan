@@ -18,6 +18,8 @@ const firebaseConfig = {
 export const COLLECTION_NAME = "travel_plan";
 export const SHARED_DOC_ID = "shared_trip_v1";
 export const STORAGE_KEY = "travel_plan_v1_state";
+export const PASSWORD_UNLOCKED_KEY = "travel_plan_password_unlocked_v1";
+export const APP_PASSWORD = ""; // Optional: set a specific password string here, or leave "" to accept any non-empty password like meal-prep
 export const DEVICE_ID = "dev_" + Math.random().toString(36).slice(2, 10);
 
 export const isFirebaseConfigured = Boolean(

@@ -1,6 +1,6 @@
 import { signInAnonymously } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import { doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { COLLECTION_NAME, DEVICE_ID, SHARED_DOC_ID, STORAGE_KEY, auth, db, isFirebaseConfigured } from "./config.js";
+import { APP_PASSWORD, COLLECTION_NAME, DEVICE_ID, PASSWORD_UNLOCKED_KEY, SHARED_DOC_ID, STORAGE_KEY, auth, db, isFirebaseConfigured } from "./config.js";
 import { generateId } from "./utils.js";
 
 let unsubscribeSnapshot = null;
@@ -178,6 +178,38 @@ async function pushCloud() {
   }
 }
 
+/* =====================================================================
+   PASSWORD GATE (SAVED ON DEVICE ONCE ENTERED)
+   ===================================================================== */
+export function isPasswordUnlocked() {
+  return localStorage.getItem(PASSWORD_UNLOCKED_KEY) === "1";
+}
+
+export function applyGateVisibility() {
+  document.getElementById("password-gate")?.classList.toggle("hidden", isPasswordUnlocked());
+}
+
+export function unlockWithPassword(input) {
+  const val = String(input || "").trim();
+  if (!val) return false;
+  if (APP_PASSWORD && val !== APP_PASSWORD) return false;
+  localStorage.setItem(PASSWORD_UNLOCKED_KEY, "1");
+  applyGateVisibility();
+  bindCloudSync();
+  return true;
+}
+
+export function lockDevice() {
+  localStorage.removeItem(PASSWORD_UNLOCKED_KEY);
+  if (unsubscribeSnapshot) {
+    unsubscribeSnapshot();
+    unsubscribeSnapshot = null;
+  }
+  cloudConnected = false;
+  setSyncStatus("", "Local");
+  applyGateVisibility();
+}
+
 function scheduleCloudSave() {
   if (isApplyingRemote || !isFirebaseConfigured || !cloudConnected) return;
   setSyncStatus("saving", "Saving…");
@@ -197,7 +229,7 @@ function applyRemoteState(remote) {
 }
 
 export async function bindCloudSync() {
-  if (!isFirebaseConfigured || !auth || !db) {
+  if (!isPasswordUnlocked() || !isFirebaseConfigured || !auth || !db) {
     setSyncStatus("", "Local");
     return false;
   }
@@ -240,4 +272,36 @@ export async function bindCloudSync() {
     setSyncStatus("", "Local", err?.code || err?.message || "Connection failed");
     return false;
   }
+}
+
+/* =====================================================================
+   PASSWORD GATE (SAVED ON DEVICE ONCE ENTERED)
+   ===================================================================== */
+export function isPasswordUnlocked() {
+  return localStorage.getItem(PASSWORD_UNLOCKED_KEY) === "1";
+}
+
+export function applyGateVisibility() {
+  document.getElementById("password-gate")?.classList.toggle("hidden", isPasswordUnlocked());
+}
+
+export function unlockWithPassword(input) {
+  const val = String(input || "").trim();
+  if (!val) return false;
+  if (APP_PASSWORD && val !== APP_PASSWORD) return false;
+  localStorage.setItem(PASSWORD_UNLOCKED_KEY, "1");
+  applyGateVisibility();
+  bindCloudSync();
+  return true;
+}
+
+export function lockDevice() {
+  localStorage.removeItem(PASSWORD_UNLOCKED_KEY);
+  if (unsubscribeSnapshot) {
+    unsubscribeSnapshot();
+    unsubscribeSnapshot = null;
+  }
+  cloudConnected = false;
+  setSyncStatus("", "Local");
+  applyGateVisibility();
 }

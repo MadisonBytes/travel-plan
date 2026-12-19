@@ -12,6 +12,29 @@
 </head>
 <body>
 
+  <!-- Password Gate (Saved on Device Once Entered) -->
+  <div id="password-gate" class="lock-screen">
+    <form id="password-gate-form" class="lock-card">
+      <div class="app-icon" style="width:48px; height:48px; border-radius:14px; margin:0 auto;">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/>
+          <circle cx="12" cy="10" r="2.5" fill="#10b981" stroke="none"/>
+        </svg>
+      </div>
+      <div>
+        <h2 style="margin:0; font-size:21px; font-weight:800; letter-spacing:-0.02em;">Travel Plan</h2>
+        <p style="margin:4px 0 0; font-size:13px; color:var(--text-muted);">
+          Enter your password once to unlock and remember this device.
+        </p>
+      </div>
+      <div class="field" style="text-align:left;">
+        <label for="gate-password-input">Password</label>
+        <input type="password" id="gate-password-input" class="control" placeholder="Enter password…" required autocomplete="current-password" />
+      </div>
+      <button type="submit" class="btn btn-blue" style="width:100%;">Unlock</button>
+    </form>
+  </div>
+
   <!-- Top Bar -->
   <header class="ios-navbar">
     <div class="ios-navbar-inner">
@@ -161,6 +184,7 @@
       </div>
       <p id="sync-modal-desc" style="margin:0; font-size:14px; color:var(--text-secondary);"></p>
       <div class="modal-actions">
+        <button type="button" id="btn-lock-device" class="btn btn-danger spacer">Lock Device</button>
         <button type="button" id="btn-retry-sync" class="btn btn-tint-blue">Retry Sync</button>
         <button type="button" class="btn btn-primary" data-close-modal="sync-modal">Done</button>
       </div>

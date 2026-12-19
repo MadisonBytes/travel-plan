@@ -1,12 +1,16 @@
 import {
+  applyGateVisibility,
   bindCloudSync,
   getActiveCity,
   getActiveDay,
   getSyncSummary,
+  isPasswordUnlocked,
   loadLocalState,
+  lockDevice,
   persist,
   setOnStateChange,
-  state
+  state,
+  unlockWithPassword
 } from "./state.js";
 import {
   buildMapUrl,
@@ -192,6 +196,24 @@ function openActivityModal(activityId = null) {
 }
 
 function wireEvents() {
+  // Password gate
+  document.getElementById("password-gate-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("gate-password-input");
+    const ok = unlockWithPassword(input?.value || "");
+    if (!ok) {
+      toast("Incorrect password", true);
+      input?.select();
+      return;
+    }
+    if (input) input.value = "";
+  });
+
+  document.getElementById("btn-lock-device")?.addEventListener("click", () => {
+    closeModal("sync-modal");
+    lockDevice();
+  });
+
   // City selection
   document.getElementById("city-select").addEventListener("change", (e) => {
     state.activeCityId = e.target.value;
@@ -333,7 +355,10 @@ function wireEvents() {
    INIT
    ===================================================================== */
 setOnStateChange(renderAll);
+applyGateVisibility();
 loadLocalState();
 wireEvents();
 renderAll();
-bindCloudSync();
+if (isPasswordUnlocked()) {
+  bindCloudSync();
+}
