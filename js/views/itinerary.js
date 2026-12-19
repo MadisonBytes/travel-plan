@@ -67,7 +67,7 @@ function renderStarsDisplay(rating) {
 }
 
 function getCatMeta(id) {
-  return STOP_CATEGORIES.find(c => c.id === id) || STOP_CATEGORIES[0];
+  return STOP_CATEGORIES.find(c => c.id === id) || null;
 }
 
 function renderPeopleBadgesHtml(peopleIds = []) {
@@ -204,8 +204,9 @@ export function openStopModal(trip, day, stop = null, modalApi) {
           <div class="field">
             <label for="stop-cat">Category</label>
             <select id="stop-cat" class="control">
+              <option value="" ${!stop?.category ? "selected" : ""}>— Select category —</option>
               ${STOP_CATEGORIES.map(c => `
-                <option value="${c.id}" ${(stop?.category || "sightseeing") === c.id ? "selected" : ""}>${c.icon} ${c.label}</option>
+                <option value="${c.id}" ${stop?.category === c.id ? "selected" : ""}>${c.icon} ${c.label}</option>
               `).join("")}
             </select>
           </div>
@@ -345,7 +346,7 @@ export function openStopModal(trip, day, stop = null, modalApi) {
 
   const applySnapshot = (snap) => {
     titleEl.value = snap.title ?? "";
-    if (snap.category) catEl.value = snap.category;
+    catEl.value = snap.category ?? "";
     timeEl.value = snap.time ?? "";
     durEl.value = snap.duration ?? "";
     costEl.value = snap.cost !== "" && snap.cost != null ? String(snap.cost) : "";
@@ -399,7 +400,7 @@ export function openStopModal(trip, day, stop = null, modalApi) {
       const f = res.filled;
       applySnapshot({
         title: snap.title || f.title,
-        category: (!isEditing && snap.category === "sightseeing" && f.category) ? f.category : (snap.category || f.category),
+        category: snap.category || f.category,
         time: snap.time || f.time,
         duration: snap.duration || f.duration,
         cost: snap.cost !== "" ? snap.cost : (f.cost > 0 ? f.cost : ""),
@@ -612,14 +613,14 @@ function renderTimelineStops(trip, day, stops, isEdit) {
                 <div class="stop-medallion">
                   ${s.image
                     ? `<img src="${esc(s.image)}" alt="${esc(s.title)}" loading="lazy" />`
-                    : `<span class="stop-medallion-fallback">${cat.icon}</span>`
+                    : `<span class="stop-medallion-fallback">${cat ? cat.icon : "📍"}</span>`
                   }
                 </div>
 
                 <div class="stop-info">
                   <div class="stop-meta-row">
                     ${s.time ? `<span class="stop-time">${esc(s.time)}</span>` : ""}
-                    <span class="pill">${cat.icon} ${esc(cat.label)}</span>
+                    ${cat ? `<span class="pill">${cat.icon} ${esc(cat.label)}</span>` : ""}
                     ${s.cost > 0 ? `<span class="pill pill-accent">${esc(formatMoney(s.cost, trip.currency))}${s.paid ? " ✓" : ""}</span>` : ""}
                   </div>
                   <h4 class="stop-title">${esc(s.title)}</h4>
@@ -694,15 +695,15 @@ function renderStopDetailPage(container, state, trip, day, stop, modalApi) {
           <img src="${esc(stop.image)}" alt="${esc(stop.title)}" />
           <div class="stop-detail-hero-scrim"></div>
           <div class="stop-detail-hero-badges">
-            <span class="stop-detail-cat-badge">${cat.icon} ${esc(cat.label)}</span>
+            ${cat ? `<span class="stop-detail-cat-badge">${cat.icon} ${esc(cat.label)}</span>` : ""}
             ${day.city ? `<span class="stop-detail-cat-badge">📍 ${esc(day.city)}</span>` : ""}
           </div>
         </div>
       ` : `
         <div class="stop-detail-hero stop-detail-hero-empty">
-          <span class="stop-detail-hero-icon">${cat.icon}</span>
+          <span class="stop-detail-hero-icon">${cat ? cat.icon : "📍"}</span>
           <div class="stop-detail-hero-badges">
-            <span class="stop-detail-cat-badge">${cat.icon} ${esc(cat.label)}</span>
+            ${cat ? `<span class="stop-detail-cat-badge">${cat.icon} ${esc(cat.label)}</span>` : ""}
             ${day.city ? `<span class="stop-detail-cat-badge">📍 ${esc(day.city)}</span>` : ""}
           </div>
         </div>

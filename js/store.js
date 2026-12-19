@@ -59,7 +59,7 @@ function normalizeStop(raw = {}) {
     time: str(raw.time),
     duration: str(raw.duration),
     title: str(raw.title, "Untitled Stop"),
-    category: str(raw.category || "sightseeing"),
+    category: str(raw.category),
     image: str(raw.image),
     mapLink: str(raw.mapLink),
     website: str(raw.website),

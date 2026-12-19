@@ -276,9 +276,10 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     });
   }
 
+  const rawCategory = String(raw.category || "").trim().toLowerCase();
   const filled = {
     title: resolvedTitle,
-    category: VALID_STOP_CATEGORIES.includes(raw.category) ? raw.category : "",
+    category: VALID_STOP_CATEGORIES.includes(rawCategory) ? rawCategory : "",
     time: String(raw.time || "").trim(),
     duration: String(raw.duration || "").trim(),
     cost: Number.isFinite(costNum) && costNum >= 0 ? Math.round(costNum * 100) / 100 : 0,
