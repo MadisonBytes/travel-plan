@@ -1,0 +1,19 @@
+{
+  "name": "Travel Plan",
+  "short_name": "Travel Plan",
+  "description": "Personal mobile-first travel itinerary, trip themes, places, stays, and budget planner.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

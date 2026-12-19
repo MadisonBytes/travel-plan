@@ -1,0 +1,667 @@
+import { generateId } from "./utils.js";
+import { readLocalRaw, registerSyncStore, writeLocalAndScheduleCloud } from "./sync.js";
+
+const listeners = new Set();
+
+function num(val) {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+function str(val, fallback = "") {
+  return val == null ? fallback : String(val);
+}
+
+function normalizeStop(raw = {}) {
+  return {
+    id: str(raw.id || generateId("stop")),
+    time: str(raw.time),
+    duration: str(raw.duration),
+    title: str(raw.title, "Untitled Stop"),
+    category: str(raw.category || "sightseeing"),
+    image: str(raw.image),
+    mapLink: str(raw.mapLink),
+    website: str(raw.website),
+    cost: num(raw.cost),
+    paid: Boolean(raw.paid),
+    notes: str(raw.notes)
+  };
+}
+
+function normalizeDay(raw = {}, index = 0) {
+  const rawStops = Array.isArray(raw.stops)
+    ? raw.stops
+    : Array.isArray(raw.activities)
+      ? raw.activities
+      : [];
+  return {
+    id: str(raw.id || generateId("day")),
+    label: str(raw.label || `Day ${index + 1}`),
+    title: str(raw.title),
+    date: str(raw.date),
+    city: str(raw.city),
+    totalDrive: str(raw.totalDrive),
+    hotelId: str(raw.hotelId),
+    stops: rawStops.map(normalizeStop)
+  };
+}
+
+function normalizeHotel(raw = {}) {
+  return {
+    id: str(raw.id || generateId("hotel")),
+    name: str(raw.name, "Hotel"),
+    city: str(raw.city),
+    checkIn: str(raw.checkIn),
+    checkOut: str(raw.checkOut),
+    confirmation: str(raw.confirmation),
+    image: str(raw.image),
+    mapLink: str(raw.mapLink),
+    website: str(raw.website),
+    cost: num(raw.cost),
+    paid: Boolean(raw.paid),
+    notes: str(raw.notes)
+  };
+}
+
+function normalizeFlight(raw = {}) {
+  return {
+    id: str(raw.id || generateId("flight")),
+    departure: str(raw.departure),
+    arrival: str(raw.arrival),
+    date: str(raw.date),
+    flightNumber: str(raw.flightNumber),
+    confirmation: str(raw.confirmation),
+    cost: num(raw.cost),
+    paid: Boolean(raw.paid),
+    notes: str(raw.notes)
+  };
+}
+
+function normalizeSuggestion(raw = {}) {
+  return {
+    id: str(raw.id || generateId("place")),
+    title: str(raw.title, "Saved Place"),
+    category: str(raw.category || "food"),
+    city: str(raw.city),
+    image: str(raw.image),
+    mapLink: str(raw.mapLink),
+    website: str(raw.website),
+    cost: num(raw.cost),
+    notes: str(raw.notes)
+  };
+}
+
+function normalizeExpense(raw = {}) {
+  return {
+    id: str(raw.id || generateId("exp")),
+    title: str(raw.title, "Expense"),
+    category: str(raw.category || "misc"),
+    amount: num(raw.amount),
+    paid: Boolean(raw.paid),
+    date: str(raw.date),
+    notes: str(raw.notes)
+  };
+}
+
+function normalizeTrip(raw = {}) {
+  const days = Array.isArray(raw.days) && raw.days.length
+    ? raw.days.map((d, i) => normalizeDay(d, i))
+    : [normalizeDay({ label: "Day 1" }, 0)];
+
+  const activeDay = days.find(d => d.id === raw.activeDayId) || days[0];
+  const theme = raw.theme && typeof raw.theme === "object" ? raw.theme : {};
+
+  return {
+    id: str(raw.id || generateId("trip")),
+    title: str(raw.title, "Untitled Trip"),
+    destination: str(raw.destination),
+    startDate: str(raw.startDate),
+    endDate: str(raw.endDate),
+    coverImage: str(raw.coverImage),
+    theme: {
+      preset: str(theme.preset || "coastal-airy"),
+      accent: str(theme.accent),
+      bg: str(theme.bg)
+    },
+    currency: str(raw.currency || "USD"),
+    budgetLimit: num(raw.budgetLimit),
+    dayLayout: raw.dayLayout === "schedule" ? "schedule" : "timeline",
+    activeDayId: activeDay.id,
+    days,
+    hotels: Array.isArray(raw.hotels) ? raw.hotels.map(normalizeHotel) : [],
+    flights: Array.isArray(raw.flights) ? raw.flights.map(normalizeFlight) : [],
+    suggestions: Array.isArray(raw.suggestions) ? raw.suggestions.map(normalizeSuggestion) : [],
+    expenses: Array.isArray(raw.expenses) ? raw.expenses.map(normalizeExpense) : []
+  };
+}
+
+/**
+ * Migrate legacy v1 state ({ cities: [...] }) into v2 multi-trip state.
+ */
+function migrateV1ToV2(raw) {
+  const days = [];
+  const hotels = [];
+  let dayCounter = 1;
+
+  raw.cities.forEach(city => {
+    let hotelId = "";
+    if (city.hotel && city.hotel.name) {
+      const h = normalizeHotel({
+        name: city.hotel.name,
+        city: city.name,
+        mapLink: city.hotel.mapLink,
+        website: city.hotel.website,
+        notes: city.hotel.notes
+      });
+      hotels.push(h);
+      hotelId = h.id;
+    }
+
+    const cityDays = Array.isArray(city.days) ? city.days : [];
+    cityDays.forEach(d => {
+      days.push(normalizeDay({
+        id: d.id,
+        label: `Day ${dayCounter++}`,
+        title: city.name,
+        city: city.name,
+        hotelId,
+        stops: Array.isArray(d.activities) ? d.activities : []
+      }, days.length));
+    });
+  });
+
+  const firstCity = raw.cities[0]?.name || "My Trip";
+  const trip = normalizeTrip({
+    id: "trip_migrated_v1",
+    title: firstCity,
+    destination: raw.cities.map(c => c.name).filter(Boolean).join(" • "),
+    theme: { preset: "japan-mist" },
+    dayLayout: "schedule",
+    days,
+    hotels
+  });
+
+  return {
+    version: 2,
+    activeTripId: trip.id,
+    ui: { mode: "preview", activeTab: "itinerary" },
+    trips: [trip]
+  };
+}
+
+function createStarterState() {
+  const japanHotelId = "hotel_hiroshima_1";
+  const japanTrip = normalizeTrip({
+    id: "trip_japan_sample",
+    title: "Japan",
+    destination: "Tokyo • Hiroshima • Kyoto",
+    startDate: "2026-10-08",
+    endDate: "2026-10-19",
+    coverImage: "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1200&q=80",
+    theme: { preset: "japan-mist" },
+    currency: "USD",
+    budgetLimit: 3500,
+    dayLayout: "schedule",
+    hotels: [
+      {
+        id: japanHotelId,
+        name: "ANA Crowne Plaza Hiroshima",
+        city: "Hiroshima",
+        checkIn: "2026-10-11",
+        checkOut: "2026-10-12",
+        image: "https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80",
+        mapLink: "ANA Crowne Plaza Hiroshima",
+        website: "https://www.ihg.com/",
+        cost: 185,
+        paid: true,
+        notes: "Check-in 3:00 PM"
+      }
+    ],
+    flights: [
+      {
+        id: "flt_jp_1",
+        departure: "ATL 10:15 AM",
+        arrival: "HND 2:30 PM (+1)",
+        date: "2026-10-08",
+        flightNumber: "DL 295",
+        confirmation: "JP84XK",
+        cost: 1120,
+        paid: true
+      }
+    ],
+    days: [
+      {
+        id: "day_jp_1",
+        label: "Day 1",
+        title: "Hiroshima",
+        date: "2026-10-11",
+        city: "Hiroshima",
+        hotelId: japanHotelId,
+        stops: [
+          {
+            id: "stop_jp_1",
+            time: "10:00 AM",
+            duration: "2 hrs",
+            title: "Miyajima & Itsukushima Shrine",
+            category: "sightseeing",
+            image: "https://images.unsplash.com/photo-1576675466969-38eeae4b41f6?auto=format&fit=crop&w=600&q=80",
+            mapLink: "Itsukushima Shrine, Miyajima",
+            website: "https://www.itsukushimajinja.jp/en/",
+            cost: 12,
+            notes: "Take the ferry across to Miyajima Island."
+          },
+          {
+            id: "stop_jp_2",
+            time: "12:30 PM",
+            duration: "1 hr",
+            title: "Mitchan Sohonten Hatchobori",
+            category: "food",
+            image: "https://images.unsplash.com/photo-1553621042-f6e147245754?auto=format&fit=crop&w=600&q=80",
+            mapLink: "Mitchan Sohonten Hatchobori, Hiroshima",
+            cost: 18,
+            notes: "Classic Hiroshima-style Okonomiyaki."
+          },
+          {
+            id: "stop_jp_3",
+            time: "2:00 PM",
+            duration: "1.5 hrs",
+            title: "Genbaku Dome & Peace Park",
+            category: "sightseeing",
+            image: "https://images.unsplash.com/photo-1590559899731-a382839e5549?auto=format&fit=crop&w=600&q=80",
+            mapLink: "Atomic Bomb Dome, Hiroshima",
+            cost: 0,
+            notes: "Walk along the riverfront."
+          }
+        ]
+      }
+    ],
+    suggestions: [
+      {
+        id: "sug_jp_1",
+        title: "Himeji Castle",
+        category: "sightseeing",
+        city: "Himeji",
+        image: "https://images.unsplash.com/photo-1624253321171-1be53e12f5f4?auto=format&fit=crop&w=600&q=80",
+        mapLink: "Himeji Castle, Japan",
+        cost: 10,
+        notes: "Great half-day stop on the way to Kyoto."
+      }
+    ]
+  });
+
+  const roadTrip = normalizeTrip({
+    id: "trip_roadtrip_sample",
+    title: "Road Trip",
+    destination: "Gatlinburg & Smoky Mountains",
+    startDate: "2026-06-19",
+    endDate: "2026-06-25",
+    coverImage: "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=1200&q=80",
+    theme: { preset: "roadtrip-sun" },
+    currency: "USD",
+    budgetLimit: 1400,
+    dayLayout: "timeline",
+    days: [
+      {
+        id: "day_rt_1",
+        label: "Day 1",
+        title: "Drive to Gatlinburg",
+        date: "2026-06-19",
+        city: "Gatlinburg",
+        totalDrive: "~11 hrs",
+        stops: [
+          {
+            id: "stop_rt_1",
+            time: "9:00 AM",
+            duration: "~4hrs 30min",
+            title: "World's Largest Peanut Monument",
+            category: "sightseeing",
+            image: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=600&q=80",
+            mapLink: "Peanut Monument Ashburn GA",
+            cost: 0,
+            notes: "Quick roadside photo stop."
+          },
+          {
+            id: "stop_rt_2",
+            time: "2:00 PM",
+            duration: "~4hrs 30min",
+            title: "Local Creamery & Ice Cream Stop",
+            category: "food",
+            image: "https://images.unsplash.com/photo-1501443762994-82bd5dace89a?auto=format&fit=crop&w=600&q=80",
+            mapLink: "Gatlinburg Ice Cream",
+            cost: 14,
+            notes: "Afternoon treat before the mountains."
+          }
+        ]
+      }
+    ],
+    suggestions: [
+      {
+        id: "sug_rt_1",
+        title: "Goats on the Roof Coaster",
+        category: "activity",
+        city: "Pigeon Forge",
+        image: "https://images.unsplash.com/photo-1513889961551-628c1e5e2ee9?auto=format&fit=crop&w=600&q=80",
+        mapLink: "Goats on the Roof of the Smoky Mountains",
+        cost: 22,
+        notes: "Alpine mountain coaster + feed the goats."
+      }
+    ]
+  });
+
+  return {
+    version: 2,
+    activeTripId: japanTrip.id,
+    ui: { mode: "preview", activeTab: "trips" },
+    trips: [japanTrip, roadTrip]
+  };
+}
+
+export function normalizeState(raw) {
+  if (!raw || typeof raw !== "object") return createStarterState();
+
+  // Migrate legacy v1 format
+  if (Array.isArray(raw.cities) && !Array.isArray(raw.trips)) {
+    return migrateV1ToV2(raw);
+  }
+
+  const trips = Array.isArray(raw.trips) && raw.trips.length
+    ? raw.trips.map(normalizeTrip)
+    : createStarterState().trips;
+
+  const activeTrip = trips.find(t => t.id === raw.activeTripId) || trips[0];
+  const validTabs = ["trips", "itinerary", "places", "stays", "budget"];
+  const activeTab = validTabs.includes(raw.ui?.activeTab) ? raw.ui.activeTab : "trips";
+
+  return {
+    version: 2,
+    activeTripId: activeTrip.id,
+    ui: {
+      mode: raw.ui?.mode === "edit" ? "edit" : "preview",
+      activeTab
+    },
+    trips
+  };
+}
+
+let state = createStarterState();
+
+export function getState() {
+  return state;
+}
+
+export function getActiveTrip() {
+  return state.trips.find(t => t.id === state.activeTripId) || state.trips[0] || null;
+}
+
+export function getActiveDay(trip = getActiveTrip()) {
+  if (!trip || !trip.days.length) return null;
+  return trip.days.find(d => d.id === trip.activeDayId) || trip.days[0];
+}
+
+export function subscribe(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function notify() {
+  listeners.forEach(fn => {
+    try { fn(state); } catch (e) { console.error("[Store] subscriber error:", e); }
+  });
+}
+
+export function commit({ sync = true } = {}) {
+  if (sync) writeLocalAndScheduleCloud(state);
+  notify();
+}
+
+export function initStore() {
+  const local = readLocalRaw();
+  if (local) {
+    state = normalizeState(local);
+  }
+  registerSyncStore({
+    getState: () => state,
+    applyRemoteState: (remote) => {
+      // Preserve local UI mode/tab while applying remote trip data
+      const prevUi = { ...state.ui };
+      state = normalizeState(remote);
+      state.ui = prevUi;
+      notify();
+    }
+  });
+  notify();
+}
+
+/* =====================================================================
+   UI & NAVIGATION ACTIONS
+   ===================================================================== */
+export function setActiveTab(tab) {
+  state.ui.activeTab = tab;
+  commit({ sync: false });
+}
+
+export function setMode(mode) {
+  state.ui.mode = mode === "edit" ? "edit" : "preview";
+  commit({ sync: false });
+}
+
+export function toggleMode() {
+  setMode(state.ui.mode === "edit" ? "preview" : "edit");
+}
+
+export function selectTrip(tripId, openTab = "itinerary") {
+  if (!state.trips.some(t => t.id === tripId)) return;
+  state.activeTripId = tripId;
+  if (openTab) state.ui.activeTab = openTab;
+  commit();
+}
+
+/* =====================================================================
+   TRIP CRUD
+   ===================================================================== */
+export function createTrip(data = {}) {
+  const trip = normalizeTrip({
+    ...data,
+    id: generateId("trip")
+  });
+  state.trips.unshift(trip);
+  state.activeTripId = trip.id;
+  state.ui.activeTab = "itinerary";
+  commit();
+  return trip;
+}
+
+export function updateTrip(tripId, patch = {}) {
+  const trip = state.trips.find(t => t.id === tripId);
+  if (!trip) return null;
+  if (patch.theme) {
+    trip.theme = { ...trip.theme, ...patch.theme };
+    delete patch.theme;
+  }
+  Object.assign(trip, patch);
+  commit();
+  return trip;
+}
+
+export function deleteTrip(tripId) {
+  if (state.trips.length <= 1) return false;
+  state.trips = state.trips.filter(t => t.id !== tripId);
+  if (state.activeTripId === tripId) {
+    state.activeTripId = state.trips[0].id;
+  }
+  commit();
+  return true;
+}
+
+/* =====================================================================
+   DAY & STOP CRUD
+   ===================================================================== */
+export function selectDay(dayId) {
+  const trip = getActiveTrip();
+  if (!trip || !trip.days.some(d => d.id === dayId)) return;
+  trip.activeDayId = dayId;
+  commit({ sync: false });
+}
+
+export function addDay(data = {}) {
+  const trip = getActiveTrip();
+  if (!trip) return null;
+  const day = normalizeDay({
+    ...data,
+    id: generateId("day"),
+    label: data.label || `Day ${trip.days.length + 1}`
+  }, trip.days.length);
+  trip.days.push(day);
+  trip.activeDayId = day.id;
+  commit();
+  return day;
+}
+
+export function updateDay(dayId, patch = {}) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  if (!day) return null;
+  Object.assign(day, patch);
+  commit();
+  return day;
+}
+
+export function deleteDay(dayId) {
+  const trip = getActiveTrip();
+  if (!trip || trip.days.length <= 1) return false;
+  trip.days = trip.days.filter(d => d.id !== dayId);
+  trip.days.forEach((d, i) => {
+    if (/^Day \d+$/.test(d.label)) d.label = `Day ${i + 1}`;
+  });
+  if (trip.activeDayId === dayId) trip.activeDayId = trip.days[0].id;
+  commit();
+  return true;
+}
+
+export function saveStop(dayId, stopData) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  if (!day) return null;
+  const existing = stopData.id ? day.stops.find(s => s.id === stopData.id) : null;
+  if (existing) {
+    Object.assign(existing, normalizeStop({ ...existing, ...stopData }));
+    commit();
+    return existing;
+  }
+  const created = normalizeStop({ ...stopData, id: generateId("stop") });
+  day.stops.push(created);
+  commit();
+  return created;
+}
+
+export function deleteStop(dayId, stopId) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  if (!day) return;
+  day.stops = day.stops.filter(s => s.id !== stopId);
+  commit();
+}
+
+export function moveStop(dayId, stopId, direction) {
+  const trip = getActiveTrip();
+  const day = trip?.days.find(d => d.id === dayId);
+  if (!day) return;
+  const idx = day.stops.findIndex(s => s.id === stopId);
+  const next = idx + direction;
+  if (idx < 0 || next < 0 || next >= day.stops.length) return;
+  [day.stops[idx], day.stops[next]] = [day.stops[next], day.stops[idx]];
+  commit();
+}
+
+/* =====================================================================
+   HOTELS, FLIGHTS, SUGGESTIONS & EXPENSES CRUD
+   ===================================================================== */
+function upsertCollectionItem(collectionKey, normalizer, itemData) {
+  const trip = getActiveTrip();
+  if (!trip) return null;
+  const list = trip[collectionKey];
+  const existing = itemData.id ? list.find(x => x.id === itemData.id) : null;
+  if (existing) {
+    Object.assign(existing, normalizer({ ...existing, ...itemData }));
+    commit();
+    return existing;
+  }
+  const created = normalizer(itemData);
+  list.push(created);
+  commit();
+  return created;
+}
+
+function removeCollectionItem(collectionKey, id) {
+  const trip = getActiveTrip();
+  if (!trip) return;
+  trip[collectionKey] = trip[collectionKey].filter(x => x.id !== id);
+  commit();
+}
+
+export const saveHotel = (data) => upsertCollectionItem("hotels", normalizeHotel, data);
+export const deleteHotel = (id) => removeCollectionItem("hotels", id);
+
+export const saveFlight = (data) => upsertCollectionItem("flights", normalizeFlight, data);
+export const deleteFlight = (id) => removeCollectionItem("flights", id);
+
+export const saveSuggestion = (data) => upsertCollectionItem("suggestions", normalizeSuggestion, data);
+export const deleteSuggestion = (id) => removeCollectionItem("suggestions", id);
+
+export const saveExpense = (data) => upsertCollectionItem("expenses", normalizeExpense, data);
+export const deleteExpense = (id) => removeCollectionItem("expenses", id);
+
+export function promoteSuggestionToDay(suggestionId, dayId) {
+  const trip = getActiveTrip();
+  const sug = trip?.suggestions.find(s => s.id === suggestionId);
+  if (!sug) return null;
+  return saveStop(dayId || trip.activeDayId, {
+    title: sug.title,
+    category: sug.category,
+    image: sug.image,
+    mapLink: sug.mapLink,
+    website: sug.website,
+    cost: sug.cost,
+    notes: sug.notes
+  });
+}
+
+/* =====================================================================
+   BUDGET AGGREGATION HELPER
+   ===================================================================== */
+export function computeTripBudget(trip = getActiveTrip()) {
+  const totals = { lodging: 0, transit: 0, food: 0, activity: 0, shopping: 0, misc: 0 };
+  let estimated = 0;
+  let paid = 0;
+
+  if (!trip) return { totals, estimated, paid, limit: 0 };
+
+  const add = (cat, amount, isPaid) => {
+    const a = num(amount);
+    if (!a) return;
+    const key = totals[cat] !== undefined ? cat : "misc";
+    totals[key] += a;
+    estimated += a;
+    if (isPaid) paid += a;
+  };
+
+  trip.hotels.forEach(h => add("lodging", h.cost, h.paid));
+  trip.flights.forEach(f => add("transit", f.cost, f.paid));
+  trip.days.forEach(d => {
+    d.stops.forEach(s => {
+      const mapCat = s.category === "food" || s.category === "coffee"
+        ? "food"
+        : s.category === "transit"
+          ? "transit"
+          : s.category === "shopping"
+            ? "shopping"
+            : s.category === "hotel"
+              ? "lodging"
+              : "activity";
+      add(mapCat, s.cost, s.paid);
+    });
+  });
+  trip.expenses.forEach(e => add(e.category, e.amount, e.paid));
+
+  return { totals, estimated, paid, limit: num(trip.budgetLimit) };
+}

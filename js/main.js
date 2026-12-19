@@ -1,392 +1,224 @@
 import {
   applyGateVisibility,
   bindCloudSync,
-  getActiveCity,
-  getActiveDay,
   getSyncSummary,
-  isPasswordUnlocked,
-  loadLocalState,
   lockDevice,
-  persist,
-  setOnStateChange,
-  state,
   unlockWithPassword
-} from "./state.js";
+} from "./sync.js";
 import {
-  buildMapUrl,
-  closeModal,
-  esc,
-  generateId,
-  openModal,
-  sanitizeUrl,
-  toast
-} from "./utils.js";
+  getActiveTrip,
+  getState,
+  initStore,
+  setActiveTab,
+  setMode,
+  subscribe
+} from "./store.js";
+import { applyTripTheme } from "./themes.js";
+import { esc, toast } from "./utils.js";
+import { renderTripsView } from "./views/trips.js";
+import { renderItineraryView } from "./views/itinerary.js";
+import { renderPlacesView } from "./views/places.js";
+import { renderStaysView } from "./views/stays.js";
+import { renderBudgetView } from "./views/budget.js";
+
+const viewRoot = document.getElementById("app-view");
+const modalRoot = document.getElementById("modal-root");
 
 /* =====================================================================
-   RENDERING
+   MODAL HELPER (SHARED BY ALL VIEWS)
    ===================================================================== */
-function renderAll() {
-  renderCities();
-  renderHotel();
-  renderDays();
-  renderActivities();
-}
-
-function renderCities() {
-  const select = document.getElementById("city-select");
-  const subtitle = document.getElementById("header-subtitle");
-  const deleteBtn = document.getElementById("btn-delete-city");
-  const activeCity = getActiveCity();
-
-  select.innerHTML = state.cities
-    .map(c => `<option value="${esc(c.id)}" ${c.id === activeCity.id ? "selected" : ""}>${esc(c.name)}</option>`)
-    .join("");
-
-  if (subtitle) subtitle.textContent = `${activeCity.name} • Daily itinerary`;
-  if (deleteBtn) deleteBtn.disabled = state.cities.length <= 1;
-}
-
-function renderHotel() {
-  const container = document.getElementById("hotel-card");
-  const city = getActiveCity();
-  const hotel = city.hotel || {};
-  const mapUrl = buildMapUrl(hotel.mapLink, city.name);
-  const webUrl = sanitizeUrl(hotel.website);
-
-  if (!hotel.name && !hotel.mapLink && !hotel.website && !hotel.notes) {
-    container.innerHTML = `
-      <div class="hotel-header">
-        <div>
-          <div class="card-eyebrow">Where You're Staying</div>
-          <p class="hotel-notes" style="margin-top:4px; color:var(--text-muted);">No hotel added for ${esc(city.name)} yet.</p>
+export function showModal({ title, bodyHtml, footerHtml = "" }) {
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" id="active-modal">
+      <div class="modal-sheet" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h3>${esc(title)}</h3>
+          <button type="button" class="icon-btn" id="close-active-modal" aria-label="Close">&times;</button>
         </div>
-        <button type="button" id="btn-edit-hotel" class="btn btn-sm btn-tint-teal">+ Add Hotel</button>
+        <div class="modal-body">${bodyHtml}</div>
+        ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ""}
       </div>
-    `;
-  } else {
-    container.innerHTML = `
-      <div class="hotel-header">
-        <div>
-          <div class="card-eyebrow">Where You're Staying</div>
-          <h3 class="hotel-name">${esc(hotel.name || "Hotel")}</h3>
-        </div>
-        <button type="button" id="btn-edit-hotel" class="btn btn-sm">Edit</button>
-      </div>
-      ${hotel.notes ? `<p class="hotel-notes">${esc(hotel.notes)}</p>` : ""}
-      ${(mapUrl || webUrl) ? `
-        <div class="link-row">
-          ${mapUrl ? `<a class="btn btn-sm btn-tint-teal" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">Directions</a>` : ""}
-          ${webUrl ? `<a class="btn btn-sm" href="${esc(webUrl)}" target="_blank" rel="noopener noreferrer">Website</a>` : ""}
-        </div>
-      ` : ""}
-    `;
-  }
+    </div>
+  `;
+  document.body.classList.add("modal-open");
 
-  document.getElementById("btn-edit-hotel")?.addEventListener("click", openHotelModal);
-}
-
-function renderDays() {
-  const bar = document.getElementById("day-bar");
-  const city = getActiveCity();
-  const activeDay = getActiveDay();
-
-  const pills = city.days.map(d => `
-    <button type="button" class="day-pill ${d.id === activeDay.id ? "active" : ""}" data-day-id="${esc(d.id)}">
-      ${esc(d.label)}
-    </button>
-  `).join("");
-
-  bar.innerHTML = `${pills}<button type="button" id="btn-add-day" class="day-pill">+ Day</button>`;
-
-  bar.querySelectorAll("[data-day-id]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      state.activeDayId = btn.dataset.dayId;
-      persist();
-      renderDays();
-      renderActivities();
-    });
+  const close = () => closeActiveModal();
+  modalRoot.querySelector("#close-active-modal")?.addEventListener("click", close);
+  modalRoot.querySelector("#active-modal")?.addEventListener("click", (e) => {
+    if (e.target.id === "active-modal") close();
   });
+  return modalRoot.querySelector(".modal-sheet");
+}
 
-  document.getElementById("btn-add-day")?.addEventListener("click", () => {
-    const nextNum = city.days.length + 1;
-    const newDay = { id: generateId("day"), label: `Day ${nextNum}`, activities: [] };
-    city.days.push(newDay);
-    state.activeDayId = newDay.id;
-    persist();
-    renderDays();
-    renderActivities();
-    toast(`Added ${newDay.label}`);
+export function closeActiveModal() {
+  modalRoot.innerHTML = "";
+  document.body.classList.remove("modal-open");
+}
+
+/* =====================================================================
+   SYNC & DEVICE LOCK MODAL
+   ===================================================================== */
+function openSyncModal() {
+  const sheet = showModal({
+    title: "Sync & Security",
+    bodyHtml: `
+      <div class="stack">
+        <p class="small muted">${esc(getSyncSummary())}</p>
+        <div class="row-between card" style="padding:12px;">
+          <div>
+            <strong>Lock this device</strong>
+            <p class="small muted">Require password next time you open the app.</p>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" id="btn-lock-device">Lock</button>
+        </div>
+      </div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-ghost" id="btn-sync-close">Done</button>`
+  });
+  sheet.querySelector("#btn-sync-close")?.addEventListener("click", closeActiveModal);
+  sheet.querySelector("#btn-lock-device")?.addEventListener("click", () => {
+    closeActiveModal();
+    lockDevice();
+    toast("Device locked");
   });
 }
 
-function renderActivities() {
-  const heading = document.getElementById("day-heading");
-  const list = document.getElementById("activity-list");
-  const city = getActiveCity();
-  const day = getActiveDay();
+const modalApi = { showModal, closeActiveModal };
 
-  if (heading) heading.textContent = `${day.label} — ${city.name}`;
+function renderActiveView(state, trip) {
+  const tab = state.ui.activeTab;
 
-  if (!day.activities.length) {
-    list.innerHTML = `
-      <div class="ios-card empty-state">
-        <p>No activities planned for ${esc(day.label)} yet.</p>
-        <button type="button" id="btn-empty-add" class="btn btn-blue">+ Add First Activity</button>
-      </div>
-    `;
-    document.getElementById("btn-empty-add")?.addEventListener("click", () => openActivityModal());
+  if (tab === "trips") {
+    renderTripsView(viewRoot, state, modalApi);
     return;
   }
 
-  list.innerHTML = day.activities.map(act => {
-    const mapUrl = buildMapUrl(act.mapLink, city.name);
-    const webUrl = sanitizeUrl(act.website);
-    return `
-      <article class="ios-card activity-card">
-        <div class="activity-top">
-          <div class="activity-main">
-            ${act.time ? `<span class="activity-time">${esc(act.time)}</span>` : ""}
-            <h3 class="activity-title">${esc(act.title)}</h3>
-            ${act.notes ? `<p class="activity-notes">${esc(act.notes)}</p>` : ""}
-          </div>
-          <button type="button" class="btn btn-sm btn-ghost" data-edit-activity="${esc(act.id)}">Edit</button>
-        </div>
-        ${(mapUrl || webUrl) ? `
-          <div class="link-row">
-            ${mapUrl ? `<a class="btn btn-sm btn-tint-blue" href="${esc(mapUrl)}" target="_blank" rel="noopener noreferrer">Directions</a>` : ""}
-            ${webUrl ? `<a class="btn btn-sm" href="${esc(webUrl)}" target="_blank" rel="noopener noreferrer">Website</a>` : ""}
-          </div>
-        ` : ""}
-      </article>
-    `;
-  }).join("");
+  if (tab === "itinerary") {
+    renderItineraryView(viewRoot, state, trip, modalApi);
+    return;
+  }
 
-  list.querySelectorAll("[data-edit-activity]").forEach(btn => {
-    btn.addEventListener("click", () => openActivityModal(btn.dataset.editActivity));
-  });
+  if (tab === "places") {
+    renderPlacesView(viewRoot, state, trip, modalApi);
+    return;
+  }
+
+  if (tab === "stays") {
+    renderStaysView(viewRoot, state, trip, modalApi);
+    return;
+  }
+
+  renderBudgetView(viewRoot, state, trip, modalApi);
 }
 
 /* =====================================================================
-   MODALS & FORM HANDLERS
+   TOP-LEVEL RENDER LOOP
    ===================================================================== */
-function openHotelModal() {
-  const hotel = getActiveCity().hotel || {};
-  document.getElementById("hotel-name-input").value = hotel.name || "";
-  document.getElementById("hotel-map-input").value = hotel.mapLink || "";
-  document.getElementById("hotel-web-input").value = hotel.website || "";
-  document.getElementById("hotel-notes-input").value = hotel.notes || "";
-  openModal("hotel-modal");
+function render() {
+  const state = getState();
+  const trip = getActiveTrip();
+  const tab = state.ui.activeTab;
+
+  // Apply neutral light theme on Trips dashboard, or full trip theme inside a trip
+  applyTripTheme(trip, { neutral: tab === "trips" });
+
+  // Update topbar text
+  const titleEl = document.getElementById("topbar-title");
+  const subEl = document.getElementById("topbar-subtitle");
+  if (tab === "trips") {
+    titleEl.textContent = "My Trips";
+    subEl.textContent = `${state.trips.length} ${state.trips.length === 1 ? "trip" : "trips"}`;
+  } else if (trip) {
+    titleEl.textContent = trip.title;
+    subEl.textContent = trip.destination || `${trip.days.length} day(s)`;
+  }
+
+  // Update Edit / Preview toggle
+  document.querySelectorAll(".mode-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.mode === state.ui.mode);
+  });
+
+  // Update Bottom Nav active state
+  document.querySelectorAll(".nav-item").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.tab === tab);
+  });
+
+  renderActiveView(state, trip);
 }
 
-function openActivityModal(activityId = null) {
-  const day = getActiveDay();
-  const existing = activityId ? day.activities.find(a => a.id === activityId) : null;
-
-  document.getElementById("activity-modal-title").textContent = existing ? "Edit Activity" : "Add Activity";
-  document.getElementById("activity-id-input").value = existing ? existing.id : "";
-  document.getElementById("activity-title-input").value = existing?.title || "";
-  document.getElementById("activity-time-input").value = existing?.time || "";
-  document.getElementById("activity-map-input").value = existing?.mapLink || "";
-  document.getElementById("activity-web-input").value = existing?.website || "";
-  document.getElementById("activity-notes-input").value = existing?.notes || "";
-  document.getElementById("btn-delete-activity").classList.toggle("hidden", !existing);
-
-  openModal("activity-modal");
-  document.getElementById("activity-title-input").focus();
-}
-
-function wireEvents() {
+/* =====================================================================
+   EVENT WIRING & BOOTSTRAP
+   ===================================================================== */
+function bindEvents() {
   // Password gate
   const gateForm = document.getElementById("password-gate-form");
   const gateInput = document.getElementById("gate-password-input");
-  const gateError = document.getElementById("gate-password-error");
-  const togglePwdBtn = document.getElementById("toggle-password-visibility");
+  const gateErr = document.getElementById("gate-password-error");
+  const togglePw = document.getElementById("toggle-password-visibility");
 
-  togglePwdBtn?.addEventListener("click", () => {
+  togglePw?.addEventListener("click", () => {
     if (!gateInput) return;
-    const showing = gateInput.type === "text";
-    gateInput.type = showing ? "password" : "text";
-    togglePwdBtn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
-    togglePwdBtn.setAttribute("title", showing ? "Show password" : "Hide password");
-  });
-
-  gateInput?.addEventListener("input", () => {
-    gateError?.classList.add("hidden");
+    gateInput.type = gateInput.type === "password" ? "text" : "password";
   });
 
   gateForm?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const raw = (gateInput?.value || "").trim();
-    const ok = unlockWithPassword(raw);
+    const ok = unlockWithPassword(gateInput?.value || "");
     if (!ok) {
-      if (gateError) {
-        gateError.textContent = raw ? "Incorrect password. Please try again." : "Please enter your password.";
-        gateError.classList.remove("hidden");
+      if (gateErr) {
+        gateErr.textContent = "Please enter the correct password.";
+        gateErr.classList.remove("hidden");
       }
-      gateForm.classList.remove("shake");
-      void gateForm.offsetWidth;
-      gateForm.classList.add("shake");
-      gateInput?.focus();
-      gateInput?.select();
       return;
     }
-    if (gateError) gateError.classList.add("hidden");
-    if (gateInput) {
-      gateInput.value = "";
-      gateInput.type = "password";
+    if (gateErr) gateErr.classList.add("hidden");
+    if (gateInput) gateInput.value = "";
+  });
+
+  // Topbar brand -> Trips home
+  document.getElementById("topbar-brand-btn")?.addEventListener("click", () => {
+    setActiveTab("trips");
+  });
+
+  // Mode toggle
+  document.querySelectorAll(".mode-btn").forEach(btn => {
+    btn.addEventListener("click", () => setMode(btn.dataset.mode));
+  });
+
+  // Bottom nav
+  document.querySelectorAll(".nav-item").forEach(btn => {
+    btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+  });
+
+  // Sync status chip
+  document.getElementById("sync-status-chip")?.addEventListener("click", openSyncModal);
+
+  // Close modal with Escape key
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.body.classList.contains("modal-open")) {
+      closeActiveModal();
     }
   });
 
-  document.getElementById("btn-lock-device")?.addEventListener("click", () => {
-    closeModal("sync-modal");
-    lockDevice();
-  });
-
-  // City selection
-  document.getElementById("city-select").addEventListener("change", (e) => {
-    state.activeCityId = e.target.value;
-    const city = getActiveCity();
-    state.activeDayId = city.days[0].id;
-    persist();
-    renderAll();
-  });
-
-  // Add city
-  document.getElementById("btn-add-city").addEventListener("click", () => {
-    document.getElementById("city-name-input").value = "";
-    openModal("city-modal");
-    document.getElementById("city-name-input").focus();
-  });
-
-  document.getElementById("city-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const name = document.getElementById("city-name-input").value.trim();
-    if (!name) return;
-    const dayId = generateId("day");
-    const newCity = {
-      id: generateId("city"),
-      name,
-      hotel: { name: "", mapLink: "", website: "", notes: "" },
-      days: [{ id: dayId, label: "Day 1", activities: [] }]
-    };
-    state.cities.push(newCity);
-    state.activeCityId = newCity.id;
-    state.activeDayId = dayId;
-    persist();
-    closeModal("city-modal");
-    renderAll();
-    toast(`Added ${name}`);
-  });
-
-  // Delete city
-  document.getElementById("btn-delete-city").addEventListener("click", () => {
-    if (state.cities.length <= 1) return;
-    const city = getActiveCity();
-    if (!confirm(`Delete ${city.name} and its itinerary?`)) return;
-    state.cities = state.cities.filter(c => c.id !== city.id);
-    state.activeCityId = state.cities[0].id;
-    state.activeDayId = state.cities[0].days[0].id;
-    persist();
-    renderAll();
-    toast(`Deleted ${city.name}`);
-  });
-
-  // Save hotel
-  document.getElementById("hotel-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const city = getActiveCity();
-    city.hotel = {
-      name: document.getElementById("hotel-name-input").value.trim(),
-      mapLink: document.getElementById("hotel-map-input").value.trim(),
-      website: document.getElementById("hotel-web-input").value.trim(),
-      notes: document.getElementById("hotel-notes-input").value.trim()
-    };
-    persist();
-    closeModal("hotel-modal");
-    renderHotel();
-    toast("Hotel saved");
-  });
-
-  // Add / Edit activity
-  document.getElementById("btn-add-activity").addEventListener("click", () => openActivityModal());
-
-  document.getElementById("activity-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const day = getActiveDay();
-    const id = document.getElementById("activity-id-input").value;
-    const record = {
-      id: id || generateId("act"),
-      title: document.getElementById("activity-title-input").value.trim(),
-      time: document.getElementById("activity-time-input").value.trim(),
-      mapLink: document.getElementById("activity-map-input").value.trim(),
-      website: document.getElementById("activity-web-input").value.trim(),
-      notes: document.getElementById("activity-notes-input").value.trim()
-    };
-    if (!record.title) return;
-
-    if (id) {
-      const idx = day.activities.findIndex(a => a.id === id);
-      if (idx !== -1) day.activities[idx] = record;
-    } else {
-      day.activities.push(record);
+  // Hide broken external images gracefully instead of showing broken-icon boxes
+  document.addEventListener("error", (e) => {
+    const img = e.target;
+    if (img && img.tagName === "IMG" && !img.dataset.fallbackApplied) {
+      img.dataset.fallbackApplied = "1";
+      img.style.display = "none";
     }
-
-    persist();
-    closeModal("activity-modal");
-    renderActivities();
-    toast(id ? "Activity updated" : "Activity added");
-  });
-
-  // Delete activity
-  document.getElementById("btn-delete-activity").addEventListener("click", () => {
-    const id = document.getElementById("activity-id-input").value;
-    if (!id) return;
-    const day = getActiveDay();
-    day.activities = day.activities.filter(a => a.id !== id);
-    persist();
-    closeModal("activity-modal");
-    renderActivities();
-    toast("Activity deleted");
-  });
-
-  // Sync status modal
-  document.getElementById("sync-status-chip").addEventListener("click", () => {
-    document.getElementById("sync-modal-desc").textContent = getSyncSummary();
-    openModal("sync-modal");
-  });
-
-  document.getElementById("btn-retry-sync").addEventListener("click", async () => {
-    const ok = await bindCloudSync();
-    document.getElementById("sync-modal-desc").textContent = getSyncSummary();
-    toast(ok ? "Synced with Firestore" : "Still in local mode", !ok);
-  });
-
-  // Modal close buttons & backdrop click
-  document.querySelectorAll("[data-close-modal]").forEach(btn => {
-    btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
-  });
-
-  document.querySelectorAll(".modal-backdrop").forEach(backdrop => {
-    backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) closeModal(backdrop.id);
-    });
-  });
-
-  window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      document.querySelectorAll(".modal-backdrop:not(.hidden)").forEach(m => closeModal(m.id));
-    }
-  });
+  }, true);
 }
 
-/* =====================================================================
-   INIT
-   ===================================================================== */
-setOnStateChange(renderAll);
+subscribe(render);
+bindEvents();
+initStore();
 applyGateVisibility();
-loadLocalState();
-wireEvents();
-renderAll();
-if (isPasswordUnlocked()) {
-  bindCloudSync();
+bindCloudSync();
+
+// Register lightweight offline service worker (works on GitLab Pages HTTPS & localhost)
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
 }

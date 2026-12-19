@@ -4,26 +4,35 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Travel Plan" />
-  <meta name="theme-color" content="#f2f2f7" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#f4f5f0" />
   <title>Travel Plan</title>
-  <link rel="stylesheet" href="css/base.css" />
-  <link rel="stylesheet" href="css/app.css" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="apple-touch-icon" href="icons/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Fredoka:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/tokens.css?v=3" />
+  <link rel="stylesheet" href="css/layout.css?v=3" />
+  <link rel="stylesheet" href="css/components.css?v=3" />
 </head>
 <body class="app-locked">
 
-  <!-- Password Gate (Saved on Device Once Entered) -->
+  <!-- Password Gate (Preserved Existing Flow) -->
   <div id="password-gate" class="lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
     <form id="password-gate-form" class="lock-card" novalidate>
       <div class="lock-badge" aria-hidden="true">
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/>
-          <circle cx="12" cy="10" r="2.5" fill="#10b981" stroke="none"/>
+          <circle cx="12" cy="10" r="2.5" fill="#fde047" stroke="none"/>
         </svg>
       </div>
       <div class="lock-header">
         <h2 id="lock-title">Travel Plan</h2>
-        <p>Enter your password to access your itinerary. This device will stay unlocked.</p>
+        <p>Enter your password to access your trips. This device will stay unlocked.</p>
       </div>
       <div class="field" style="text-align:left;">
         <label for="gate-password-input">Password</label>
@@ -38,12 +47,12 @@
         </div>
         <p id="gate-password-error" class="lock-error hidden"></p>
       </div>
-      <button type="submit" class="btn btn-blue lock-submit-btn">
+      <button type="submit" class="btn lock-submit-btn">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
           <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
         </svg>
-        <span>Unlock Itinerary</span>
+        <span>Unlock Trips</span>
       </button>
       <p class="lock-footer">
         <span>Private workspace</span>
@@ -53,164 +62,85 @@
     </form>
   </div>
 
-  <!-- Top Bar -->
-  <header class="ios-navbar">
-    <div class="ios-navbar-inner">
-      <div class="brand-lockup">
-        <div class="app-icon" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Sticky Top Bar -->
+  <header class="app-topbar">
+    <div class="app-topbar-inner">
+      <div class="topbar-brand" id="topbar-brand-btn" title="Back to My Trips">
+        <div class="topbar-logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/>
-            <circle cx="12" cy="10" r="2.5" fill="#10b981" stroke="none"/>
+            <circle cx="12" cy="10" r="2.2" fill="currentColor" stroke="none"/>
           </svg>
         </div>
-        <div class="brand-text">
-          <h1>Travel Plan</h1>
-          <p id="header-subtitle">Daily itinerary</p>
+        <div class="topbar-titles">
+          <div class="topbar-title" id="topbar-title">My Trips</div>
+          <div class="topbar-sub" id="topbar-subtitle">Travel Planner</div>
         </div>
       </div>
 
-      <button type="button" id="sync-status-chip" class="sync-pill" title="Backend sync status">
-        <span class="sync-dot"></span>
-        <span id="sync-status-label">Local</span>
-      </button>
+      <div class="topbar-actions">
+        <div class="mode-toggle" role="group" aria-label="View mode">
+          <button type="button" class="mode-btn active" data-mode="preview">Preview</button>
+          <button type="button" class="mode-btn" data-mode="edit">Edit</button>
+        </div>
+        <button type="button" id="sync-status-chip" class="sync-pill" title="Cloud sync & lock options">
+          <span class="sync-dot"></span>
+          <span id="sync-status-label">Local</span>
+        </button>
+      </div>
     </div>
   </header>
 
-  <!-- Main Workspace -->
-  <main class="page">
-    <div class="stack">
-
-      <!-- City Selector -->
-      <section class="city-bar" aria-label="City selector">
-        <div class="city-select-wrap">
-          <select id="city-select" class="city-select" aria-label="Select city"></select>
-        </div>
-        <button type="button" id="btn-add-city" class="btn btn-primary">+ City</button>
-        <button type="button" id="btn-delete-city" class="btn btn-ghost" title="Delete current city">Delete</button>
-      </section>
-
-      <!-- Hotel Card -->
-      <section id="hotel-card" class="ios-card hotel-card" aria-label="Hotel details"></section>
-
-      <!-- Day Selector -->
-      <section class="day-bar" id="day-bar" aria-label="Days"></section>
-
-      <!-- Daily Itinerary -->
-      <section class="stack" aria-label="Daily itinerary">
-        <div class="section-header">
-          <h2 id="day-heading">Day 1</h2>
-          <button type="button" id="btn-add-activity" class="btn btn-sm btn-blue">+ Add Activity</button>
-        </div>
-        <div id="activity-list" class="activity-list"></div>
-      </section>
-
-    </div>
+  <!-- Active View Container -->
+  <main class="app-main">
+    <div id="app-view"></div>
   </main>
 
-  <!-- Modal: Add City -->
-  <div id="city-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="city-modal-title">
-    <form id="city-form" class="modal-sheet">
-      <div class="modal-header">
-        <h2 id="city-modal-title">Add City</h2>
-        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="city-modal">Close</button>
-      </div>
-      <div class="field">
-        <label for="city-name-input">City Name</label>
-        <input type="text" id="city-name-input" class="control" placeholder="e.g., Kyoto, Paris, New York" required />
-      </div>
-      <div class="modal-actions">
-        <button type="button" class="btn" data-close-modal="city-modal">Cancel</button>
-        <button type="submit" class="btn btn-blue">Add City</button>
-      </div>
-    </form>
+  <!-- Mobile Bottom Navigation -->
+  <div class="bottom-nav-wrap">
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button type="button" class="nav-item active" data-tab="trips">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="7" height="7" rx="2"/><rect x="14" y="4" width="7" height="7" rx="2"/>
+          <rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>
+        </svg>
+        <span>Trips</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="itinerary">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/>
+          <path d="M8.5 6H15a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h6.5"/>
+        </svg>
+        <span>Itinerary</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="places">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/>
+          <circle cx="12" cy="10" r="2.5"/>
+        </svg>
+        <span>Places</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="stays">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/>
+          <path d="M9 9v.01M9 13v.01M9 17v.01"/>
+        </svg>
+        <span>Stays</span>
+      </button>
+      <button type="button" class="nav-item" data-tab="budget">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/><path d="M14.5 9a2.5 2.5 0 0 0-5 0c0 2.5 5 2 5 4.5a2.5 2.5 0 0 1-5 0"/>
+          <path d="M12 6.5v11"/>
+        </svg>
+        <span>Budget</span>
+      </button>
+    </nav>
   </div>
 
-  <!-- Modal: Edit Hotel -->
-  <div id="hotel-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="hotel-modal-title">
-    <form id="hotel-form" class="modal-sheet">
-      <div class="modal-header">
-        <h2 id="hotel-modal-title">Hotel / Stay</h2>
-        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="hotel-modal">Close</button>
-      </div>
-      <div class="field">
-        <label for="hotel-name-input">Hotel Name</label>
-        <input type="text" id="hotel-name-input" class="control" placeholder="e.g., Park Hyatt Tokyo" />
-      </div>
-      <div class="field">
-        <label for="hotel-map-input">Map Link or Address</label>
-        <input type="text" id="hotel-map-input" class="control" placeholder="Paste Google/Apple Maps URL or address" />
-        <p class="field-hint">Paste a map URL, or type an address to auto-generate Google Maps directions.</p>
-      </div>
-      <div class="field">
-        <label for="hotel-web-input">Website / Booking Link</label>
-        <input type="url" id="hotel-web-input" class="control" placeholder="https://..." />
-      </div>
-      <div class="field">
-        <label for="hotel-notes-input">Notes (Check-in, confirmation #, etc.)</label>
-        <textarea id="hotel-notes-input" class="control" placeholder="Check-in 3:00 PM..."></textarea>
-      </div>
-      <div class="modal-actions">
-        <button type="button" class="btn" data-close-modal="hotel-modal">Cancel</button>
-        <button type="submit" class="btn btn-blue">Save Hotel</button>
-      </div>
-    </form>
-  </div>
+  <!-- Dynamic Modal Mount & Toast Container -->
+  <div id="modal-root"></div>
+  <div id="toast-box" class="toast-box" aria-live="polite"></div>
 
-  <!-- Modal: Add / Edit Activity -->
-  <div id="activity-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="activity-modal-title">
-    <form id="activity-form" class="modal-sheet">
-      <div class="modal-header">
-        <h2 id="activity-modal-title">Add Activity</h2>
-        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="activity-modal">Close</button>
-      </div>
-      <input type="hidden" id="activity-id-input" />
-      <div class="field">
-        <label for="activity-title-input">Activity Name</label>
-        <input type="text" id="activity-title-input" class="control" placeholder="e.g., Senso-ji Temple, Lunch at Ichiran" required />
-      </div>
-      <div class="field">
-        <label for="activity-time-input">Time (optional)</label>
-        <input type="text" id="activity-time-input" class="control" placeholder="e.g., 9:30 AM or Afternoon" />
-      </div>
-      <div class="field">
-        <label for="activity-map-input">Map Link or Address</label>
-        <input type="text" id="activity-map-input" class="control" placeholder="Paste Google/Apple Maps URL or place name" />
-        <p class="field-hint">Used for the quick Directions button.</p>
-      </div>
-      <div class="field">
-        <label for="activity-web-input">Activity Webpage (optional)</label>
-        <input type="url" id="activity-web-input" class="control" placeholder="https://..." />
-      </div>
-      <div class="field">
-        <label for="activity-notes-input">Notes (optional)</label>
-        <textarea id="activity-notes-input" class="control" placeholder="Tickets, dress code, reservation info..."></textarea>
-      </div>
-      <div class="modal-actions">
-        <button type="button" id="btn-delete-activity" class="btn btn-danger spacer hidden">Delete</button>
-        <button type="button" class="btn" data-close-modal="activity-modal">Cancel</button>
-        <button type="submit" class="btn btn-blue">Save</button>
-      </div>
-    </form>
-  </div>
-
-  <!-- Modal: Sync Status -->
-  <div id="sync-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sync-modal-title">
-    <div class="modal-sheet">
-      <div class="modal-header">
-        <h2 id="sync-modal-title">Backend Sync</h2>
-        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="sync-modal">Close</button>
-      </div>
-      <p id="sync-modal-desc" style="margin:0; font-size:14px; color:var(--text-secondary);"></p>
-      <div class="modal-actions">
-        <button type="button" id="btn-lock-device" class="btn btn-danger spacer">Lock Device</button>
-        <button type="button" id="btn-retry-sync" class="btn btn-tint-blue">Retry Sync</button>
-        <button type="button" class="btn btn-primary" data-close-modal="sync-modal">Done</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="toast-box" aria-live="polite"></div>
-
-  <script type="module" src="js/main.js"></script>
+  <script type="module" src="js/main.js?v=3"></script>
 </body>
 </html>
