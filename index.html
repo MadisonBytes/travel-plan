@@ -1,1 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Travel Plan" />
+  <meta name="theme-color" content="#f2f2f7" />
+  <title>Travel Plan</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
 
+  <!-- Top Bar -->
+  <header class="ios-navbar">
+    <div class="ios-navbar-inner">
+      <div class="brand-lockup">
+        <div class="app-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/>
+            <circle cx="12" cy="10" r="2.5" fill="#10b981" stroke="none"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Travel Plan</h1>
+          <p id="header-subtitle">Daily itinerary</p>
+        </div>
+      </div>
+
+      <button type="button" id="sync-status-chip" class="sync-pill" title="Backend sync status">
+        <span class="sync-dot"></span>
+        <span id="sync-status-label">Local</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="page">
+    <div class="stack">
+
+      <!-- City Selector -->
+      <section class="city-bar" aria-label="City selector">
+        <div class="city-select-wrap">
+          <select id="city-select" class="city-select" aria-label="Select city"></select>
+        </div>
+        <button type="button" id="btn-add-city" class="btn btn-primary">+ City</button>
+        <button type="button" id="btn-delete-city" class="btn btn-ghost" title="Delete current city">Delete</button>
+      </section>
+
+      <!-- Hotel Card -->
+      <section id="hotel-card" class="ios-card hotel-card" aria-label="Hotel details"></section>
+
+      <!-- Day Selector -->
+      <section class="day-bar" id="day-bar" aria-label="Days"></section>
+
+      <!-- Daily Itinerary -->
+      <section class="stack" aria-label="Daily itinerary">
+        <div class="section-header">
+          <h2 id="day-heading">Day 1</h2>
+          <button type="button" id="btn-add-activity" class="btn btn-sm btn-blue">+ Add Activity</button>
+        </div>
+        <div id="activity-list" class="activity-list"></div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- Modal: Add City -->
+  <div id="city-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="city-modal-title">
+    <form id="city-form" class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="city-modal-title">Add City</h2>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="city-modal">Close</button>
+      </div>
+      <div class="field">
+        <label for="city-name-input">City Name</label>
+        <input type="text" id="city-name-input" class="control" placeholder="e.g., Kyoto, Paris, New York" required />
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal="city-modal">Cancel</button>
+        <button type="submit" class="btn btn-blue">Add City</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal: Edit Hotel -->
+  <div id="hotel-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="hotel-modal-title">
+    <form id="hotel-form" class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="hotel-modal-title">Hotel / Stay</h2>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="hotel-modal">Close</button>
+      </div>
+      <div class="field">
+        <label for="hotel-name-input">Hotel Name</label>
+        <input type="text" id="hotel-name-input" class="control" placeholder="e.g., Park Hyatt Tokyo" />
+      </div>
+      <div class="field">
+        <label for="hotel-map-input">Map Link or Address</label>
+        <input type="text" id="hotel-map-input" class="control" placeholder="Paste Google/Apple Maps URL or address" />
+        <p class="field-hint">Paste a map URL, or type an address to auto-generate Google Maps directions.</p>
+      </div>
+      <div class="field">
+        <label for="hotel-web-input">Website / Booking Link</label>
+        <input type="url" id="hotel-web-input" class="control" placeholder="https://..." />
+      </div>
+      <div class="field">
+        <label for="hotel-notes-input">Notes (Check-in, confirmation #, etc.)</label>
+        <textarea id="hotel-notes-input" class="control" placeholder="Check-in 3:00 PM..."></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal="hotel-modal">Cancel</button>
+        <button type="submit" class="btn btn-blue">Save Hotel</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal: Add / Edit Activity -->
+  <div id="activity-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="activity-modal-title">
+    <form id="activity-form" class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="activity-modal-title">Add Activity</h2>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="activity-modal">Close</button>
+      </div>
+      <input type="hidden" id="activity-id-input" />
+      <div class="field">
+        <label for="activity-title-input">Activity Name</label>
+        <input type="text" id="activity-title-input" class="control" placeholder="e.g., Senso-ji Temple, Lunch at Ichiran" required />
+      </div>
+      <div class="field">
+        <label for="activity-time-input">Time (optional)</label>
+        <input type="text" id="activity-time-input" class="control" placeholder="e.g., 9:30 AM or Afternoon" />
+      </div>
+      <div class="field">
+        <label for="activity-map-input">Map Link or Address</label>
+        <input type="text" id="activity-map-input" class="control" placeholder="Paste Google/Apple Maps URL or place name" />
+        <p class="field-hint">Used for the quick Directions button.</p>
+      </div>
+      <div class="field">
+        <label for="activity-web-input">Activity Webpage (optional)</label>
+        <input type="url" id="activity-web-input" class="control" placeholder="https://..." />
+      </div>
+      <div class="field">
+        <label for="activity-notes-input">Notes (optional)</label>
+        <textarea id="activity-notes-input" class="control" placeholder="Tickets, dress code, reservation info..."></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-delete-activity" class="btn btn-danger spacer hidden">Delete</button>
+        <button type="button" class="btn" data-close-modal="activity-modal">Cancel</button>
+        <button type="submit" class="btn btn-blue">Save</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Modal: Sync Status -->
+  <div id="sync-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sync-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h2 id="sync-modal-title">Backend Sync</h2>
+        <button type="button" class="btn btn-sm btn-ghost" data-close-modal="sync-modal">Close</button>
+      </div>
+      <p id="sync-modal-desc" style="margin:0; font-size:14px; color:var(--text-secondary);"></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-retry-sync" class="btn btn-tint-blue">Retry Sync</button>
+        <button type="button" class="btn btn-primary" data-close-modal="sync-modal">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-box" aria-live="polite"></div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
