@@ -233,7 +233,8 @@ function normalizeTrip(raw = {}) {
     theme: {
       preset: str(theme.preset || "coastal-airy"),
       accent: str(theme.accent),
-      bg: str(theme.bg)
+      bg: str(theme.bg),
+      surface: str(theme.surface)
     },
     currency: str(raw.currency || "USD"),
     budgetLimit: num(raw.budgetLimit),

@@ -5,7 +5,13 @@ import {
   selectTrip,
   updateTrip
 } from "../store.js";
-import { THEME_PRESETS, getThemePreset } from "../themes.js";
+import {
+  THEME_PRESETS,
+  getPresetBaseColors,
+  getThemeDisplayName,
+  getThemePreset,
+  isDarkColor
+} from "../themes.js";
 import {
   compressImageFile,
   esc,
@@ -42,13 +48,28 @@ function buildDaysFromRange(startDate, endDate) {
 
 export function openTripModal(trip = null, { showModal, closeActiveModal }) {
   const isEditing = Boolean(trip);
-  let selectedPreset = trip?.theme?.preset || "coastal-airy";
+  const hasCustomColors = Boolean(
+    trip?.theme?.preset === "custom" ||
+    trip?.theme?.accent ||
+    trip?.theme?.bg ||
+    trip?.theme?.surface
+  );
+  let lastPresetId = (trip?.theme?.preset && trip.theme.preset !== "custom")
+    ? trip.theme.preset
+    : "coastal-airy";
+  let selectedPreset = hasCustomColors ? "custom" : lastPresetId;
+  const initBase = getPresetBaseColors(lastPresetId);
+  const initColors = {
+    bg: trip?.theme?.bg || initBase.bg,
+    surface: trip?.theme?.surface || initBase.surface,
+    accent: trip?.theme?.accent || initBase.accent
+  };
   let coverUrl = trip?.coverImage || COVER_PRESETS[2].url;
 
   const sheet = showModal({
     title: isEditing ? "Edit Trip & Theme" : "Create New Trip",
     bodyHtml: `
-      <form id="trip-form" class="stack">
+      <form id="trip-form" class="stack trip-modal-form">
         <div class="field">
           <label for="trip-title">Trip Name *</label>
           <input id="trip-title" class="control" required placeholder="e.g. Japan Autumn, Road Trip 2026" value="${esc(trip?.title || "")}" />
@@ -88,9 +109,9 @@ export function openTripModal(trip = null, { showModal, closeActiveModal }) {
         <div class="field">
           <label>Cover Image</label>
           <div id="cover-preview" class="cover-preview-box" style="background-image:url('${esc(coverUrl)}')"></div>
-          <div class="row" style="margin-top:6px;">
-            <input id="trip-cover-url" class="control" placeholder="Paste image URL…" value="${esc(coverUrl)}" />
-            <label class="btn btn-ghost btn-sm" style="white-space:nowrap; cursor:pointer;">
+          <div class="row" style="margin-top:6px; width:100%;">
+            <input id="trip-cover-url" class="control" style="flex:1; min-width:0;" placeholder="Paste image URL…" value="${esc(coverUrl)}" />
+            <label class="btn btn-ghost btn-sm" style="white-space:nowrap; cursor:pointer; flex-shrink:0;">
               Upload
               <input id="trip-cover-file" type="file" accept="image/*" class="hidden" />
             </label>
@@ -114,23 +135,58 @@ export function openTripModal(trip = null, { showModal, closeActiveModal }) {
               </button>
             `).join("")}
           </div>
-        </div>
 
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="trip-custom-accent">Custom Accent (optional)</label>
-            <div class="row">
-              <input id="trip-custom-accent" type="color" class="color-input" value="${esc(trip?.theme?.accent || getThemePreset(selectedPreset).vars["--accent"])}" />
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-colors">Use Preset</button>
+          <div class="theme-custom-card ${selectedPreset === "custom" ? "active" : ""}" id="theme-custom-card">
+            <div class="theme-custom-head">
+              <button type="button" class="theme-custom-select" id="btn-select-custom-theme">
+                <div class="swatch-dots">
+                  <span class="swatch-dot" id="custom-dot-bg" style="background:${esc(initColors.bg)}"></span>
+                  <span class="swatch-dot" id="custom-dot-surface" style="background:${esc(initColors.surface)}"></span>
+                  <span class="swatch-dot" id="custom-dot-accent" style="background:${esc(initColors.accent)}"></span>
+                </div>
+                <div class="theme-custom-titles">
+                  <span class="swatch-name">Custom Theme</span>
+                  <span class="small muted">Pick your own 3 colors</span>
+                </div>
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-custom-colors">Reset</button>
+            </div>
+
+            <div class="theme-custom-preview" id="theme-custom-preview">
+              <div class="theme-preview-card" id="theme-preview-card">
+                <span class="theme-preview-title" id="theme-preview-title">Day 1 Itinerary</span>
+                <span class="theme-preview-pill" id="theme-preview-pill">Accent</span>
+              </div>
+            </div>
+
+            <div class="theme-color-row">
+              <label class="theme-color-tile" for="trip-custom-bg">
+                <input id="trip-custom-bg" type="color" class="theme-color-picker" value="${esc(initColors.bg)}" />
+                <span class="theme-color-label">Background</span>
+                <span class="theme-color-hex" id="hex-custom-bg">${esc(initColors.bg.toUpperCase())}</span>
+              </label>
+
+              <label class="theme-color-tile" for="trip-custom-surface">
+                <input id="trip-custom-surface" type="color" class="theme-color-picker" value="${esc(initColors.surface)}" />
+                <span class="theme-color-label">Cards</span>
+                <span class="theme-color-hex" id="hex-custom-surface">${esc(initColors.surface.toUpperCase())}</span>
+              </label>
+
+              <label class="theme-color-tile" for="trip-custom-accent">
+                <input id="trip-custom-accent" type="color" class="theme-color-picker" value="${esc(initColors.accent)}" />
+                <span class="theme-color-label">Accent</span>
+                <span class="theme-color-hex" id="hex-custom-accent">${esc(initColors.accent.toUpperCase())}</span>
+              </label>
             </div>
           </div>
-          <div class="field">
-            <label for="trip-layout">Default Day View</label>
-            <select id="trip-layout" class="control">
-              <option value="timeline" ${(trip?.dayLayout || "timeline") === "timeline" ? "selected" : ""}>Visual Route / Timeline</option>
-              <option value="schedule" ${trip?.dayLayout === "schedule" ? "selected" : ""}>Compact Schedule Table</option>
-            </select>
-          </div>
+        </div>
+
+        <div class="field">
+          <label for="trip-layout">Default Day View</label>
+          <select id="trip-layout" class="control">
+            <option value="timeline" ${(trip?.dayLayout || "timeline") === "timeline" ? "selected" : ""}>Visual Route / Timeline</option>
+            <option value="schedule" ${trip?.dayLayout === "schedule" ? "selected" : ""}>Compact Schedule Table</option>
+          </select>
         </div>
       </form>
     `,
@@ -140,10 +196,52 @@ export function openTripModal(trip = null, { showModal, closeActiveModal }) {
     `
   });
 
-  let customAccentDirty = Boolean(trip?.theme?.accent);
   const previewBox = sheet.querySelector("#cover-preview");
   const coverInput = sheet.querySelector("#trip-cover-url");
+  const bgInput = sheet.querySelector("#trip-custom-bg");
+  const surfaceInput = sheet.querySelector("#trip-custom-surface");
   const accentInput = sheet.querySelector("#trip-custom-accent");
+  const customCard = sheet.querySelector("#theme-custom-card");
+
+  const dotBg = sheet.querySelector("#custom-dot-bg");
+  const dotSurface = sheet.querySelector("#custom-dot-surface");
+  const dotAccent = sheet.querySelector("#custom-dot-accent");
+  const hexBg = sheet.querySelector("#hex-custom-bg");
+  const hexSurface = sheet.querySelector("#hex-custom-surface");
+  const hexAccent = sheet.querySelector("#hex-custom-accent");
+  const previewWrap = sheet.querySelector("#theme-custom-preview");
+  const previewCard = sheet.querySelector("#theme-preview-card");
+  const previewTitle = sheet.querySelector("#theme-preview-title");
+  const previewPill = sheet.querySelector("#theme-preview-pill");
+
+  const updateThemeSelectionUI = () => {
+    sheet.querySelectorAll(".theme-swatch-btn").forEach(b => {
+      b.classList.toggle("active", b.dataset.preset === selectedPreset);
+    });
+    customCard.classList.toggle("active", selectedPreset === "custom");
+
+    const bg = bgInput.value;
+    const surface = surfaceInput.value;
+    const accent = accentInput.value;
+
+    dotBg.style.background = bg;
+    dotSurface.style.background = surface;
+    dotAccent.style.background = accent;
+    hexBg.textContent = bg.toUpperCase();
+    hexSurface.textContent = surface.toUpperCase();
+    hexAccent.textContent = accent.toUpperCase();
+
+    const surfaceDark = isDarkColor(surface);
+    const accentDark = isDarkColor(accent);
+    previewWrap.style.background = bg;
+    previewCard.style.background = surface;
+    previewCard.style.borderColor = surfaceDark ? "rgba(255,255,255,0.16)" : "rgba(18,28,38,0.12)";
+    previewTitle.style.color = surfaceDark ? "#f4f6f9" : "#14202b";
+    previewPill.style.background = accent;
+    previewPill.style.color = accentDark ? "#ffffff" : "#111827";
+  };
+
+  updateThemeSelectionUI();
 
   const setCover = (url) => {
     coverUrl = url;
@@ -172,17 +270,34 @@ export function openTripModal(trip = null, { showModal, closeActiveModal }) {
   sheet.querySelectorAll(".theme-swatch-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       selectedPreset = btn.dataset.preset;
-      sheet.querySelectorAll(".theme-swatch-btn").forEach(b => b.classList.toggle("active", b === btn));
-      if (!customAccentDirty) {
-        accentInput.value = getThemePreset(selectedPreset).vars["--accent"];
-      }
+      lastPresetId = selectedPreset;
+      const base = getPresetBaseColors(selectedPreset);
+      bgInput.value = base.bg;
+      surfaceInput.value = base.surface;
+      accentInput.value = base.accent;
+      updateThemeSelectionUI();
     });
   });
 
-  accentInput.addEventListener("input", () => { customAccentDirty = true; });
-  sheet.querySelector("#btn-clear-colors").addEventListener("click", () => {
-    customAccentDirty = false;
-    accentInput.value = getThemePreset(selectedPreset).vars["--accent"];
+  sheet.querySelector("#btn-select-custom-theme").addEventListener("click", () => {
+    selectedPreset = "custom";
+    updateThemeSelectionUI();
+  });
+
+  [bgInput, surfaceInput, accentInput].forEach(inp => {
+    inp.addEventListener("input", () => {
+      selectedPreset = "custom";
+      updateThemeSelectionUI();
+    });
+  });
+
+  sheet.querySelector("#btn-reset-custom-colors").addEventListener("click", () => {
+    const base = getPresetBaseColors(lastPresetId);
+    bgInput.value = base.bg;
+    surfaceInput.value = base.surface;
+    accentInput.value = base.accent;
+    selectedPreset = lastPresetId;
+    updateThemeSelectionUI();
     toast("Reset to preset colors");
   });
 
@@ -198,6 +313,7 @@ export function openTripModal(trip = null, { showModal, closeActiveModal }) {
 
     const startDate = sheet.querySelector("#trip-start").value;
     const endDate = sheet.querySelector("#trip-end").value;
+    const isCustom = selectedPreset === "custom";
     const payload = {
       title,
       destination: sheet.querySelector("#trip-dest").value.trim(),
@@ -207,11 +323,19 @@ export function openTripModal(trip = null, { showModal, closeActiveModal }) {
       currency: sheet.querySelector("#trip-currency").value,
       coverImage: coverUrl,
       dayLayout: sheet.querySelector("#trip-layout").value,
-      theme: {
-        preset: selectedPreset,
-        accent: customAccentDirty ? accentInput.value : "",
-        bg: ""
-      }
+      theme: isCustom
+        ? {
+            preset: "custom",
+            bg: bgInput.value,
+            surface: surfaceInput.value,
+            accent: accentInput.value
+          }
+        : {
+            preset: selectedPreset,
+            bg: "",
+            surface: "",
+            accent: ""
+          }
     };
 
     if (isEditing) {
@@ -261,13 +385,14 @@ export function renderTripsView(container, state, modalApi) {
           ${filtered.map(t => {
             const preset = getThemePreset(t.theme?.preset);
             const accent = t.theme?.accent || preset.vars["--accent"];
+            const themeLabel = getThemeDisplayName(t.theme);
             const budget = computeTripBudget(t);
             const totalStops = t.days.reduce((sum, d) => sum + d.stops.length, 0);
             return `
               <article class="trip-card" data-open-trip="${esc(t.id)}">
                 <div class="trip-card-media" style="background-image:url('${esc(t.coverImage || COVER_PRESETS[0].url)}')">
                   <div class="trip-card-scrim"></div>
-                  <span class="trip-theme-dot" style="background:${esc(accent)}" title="${esc(preset.name)}"></span>
+                  <span class="trip-theme-dot" style="background:${esc(accent)}" title="${esc(themeLabel)}"></span>
                   ${isEdit ? `
                     <div class="trip-card-edit-actions">
                       <button type="button" class="trip-fab" data-edit-trip="${esc(t.id)}" title="Edit trip">✎</button>

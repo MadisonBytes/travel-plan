@@ -139,34 +139,141 @@ export const THEME_PRESETS = [
   }
 ];
 
+function normalizeHex(val) {
+  const s = String(val || "").trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase();
+  }
+  return "";
+}
+
+function hexToRgb(hex) {
+  const h = normalizeHex(hex);
+  if (!h) return null;
+  return {
+    r: parseInt(h.slice(1, 3), 16),
+    g: parseInt(h.slice(3, 5), 16),
+    b: parseInt(h.slice(5, 7), 16)
+  };
+}
+
+function relativeLuminance(hex) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return 0.5;
+  const toLinear = (c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+}
+
+export function isDarkColor(hex) {
+  return relativeLuminance(hex) < 0.36;
+}
+
+function mixHex(hexA, hexB, weightB = 0.5) {
+  const a = hexToRgb(hexA);
+  const b = hexToRgb(hexB);
+  if (!a || !b) return hexA || hexB || "#ffffff";
+  const w = Math.max(0, Math.min(1, weightB));
+  const ch = (x, y) => Math.round(x * (1 - w) + y * w).toString(16).padStart(2, "0");
+  return `#${ch(a.r, b.r)}${ch(a.g, b.g)}${ch(a.b, b.b)}`;
+}
+
+function rgbaFromHex(hex, alpha = 1) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return "";
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+}
+
 export function getThemePreset(presetId) {
   return THEME_PRESETS.find(p => p.id === presetId) || THEME_PRESETS[2];
 }
 
+export function getThemeDisplayName(theme) {
+  if (theme?.preset === "custom") return "Custom Theme";
+  return getThemePreset(theme?.preset).name;
+}
+
+export function getPresetBaseColors(presetId) {
+  const preset = getThemePreset(presetId);
+  return {
+    bg: normalizeHex(preset.vars["--bg"]) || "#eef9f7",
+    surface: normalizeHex(preset.vars["--surface"]) || "#ffffff",
+    accent: normalizeHex(preset.vars["--accent"]) || "#f97316"
+  };
+}
+
 export function applyTripTheme(trip, { neutral = false } = {}) {
   const root = document.documentElement;
+  const isCustomPreset = !neutral && trip?.theme?.preset === "custom";
   const preset = neutral
     ? getThemePreset("meadow-light")
-    : getThemePreset(trip?.theme?.preset);
+    : getThemePreset(isCustomPreset ? "coastal-airy" : trip?.theme?.preset);
 
-  root.dataset.themePreset = preset.id;
+  root.dataset.themePreset = isCustomPreset ? "custom" : preset.id;
   root.dataset.colorScheme = preset.scheme;
 
   Object.entries(preset.vars).forEach(([k, v]) => {
     root.style.setProperty(k, v);
   });
 
-  // Apply optional per-trip custom overrides
-  if (!neutral && trip?.theme?.accent) {
-    root.style.setProperty("--accent", trip.theme.accent);
-    root.style.setProperty("--accent-soft", `${trip.theme.accent}24`);
-  }
-  if (!neutral && trip?.theme?.bg) {
-    root.style.setProperty("--bg", trip.theme.bg);
+  const customBg = !neutral ? normalizeHex(trip?.theme?.bg) : "";
+  const customSurface = !neutral ? normalizeHex(trip?.theme?.surface) : "";
+  const customAccent = !neutral ? normalizeHex(trip?.theme?.accent) : "";
+
+  const resolvedBg = customBg || normalizeHex(preset.vars["--bg"]) || "#eef9f7";
+  const resolvedSurface = customSurface || normalizeHex(preset.vars["--surface"]) || "#ffffff";
+  const resolvedAccent = customAccent || normalizeHex(preset.vars["--accent"]) || "#f97316";
+
+  if (!neutral && (isCustomPreset || customBg || customSurface || customAccent)) {
+    const surfaceDark = isDarkColor(resolvedSurface);
+    const bgDark = isDarkColor(resolvedBg);
+    const accentDark = isDarkColor(resolvedAccent);
+
+    if (isCustomPreset || customBg) {
+      root.style.setProperty("--bg", resolvedBg);
+      root.style.setProperty(
+        "--shadow-card",
+        bgDark ? "0 12px 32px rgba(0, 0, 0, 0.38)" : "0 8px 24px rgba(15, 23, 42, 0.08)"
+      );
+    }
+
+    if (isCustomPreset || customSurface) {
+      const surface2 = surfaceDark
+        ? mixHex(resolvedSurface, "#ffffff", 0.08)
+        : (resolvedSurface === resolvedBg
+          ? mixHex(resolvedSurface, "#000000", 0.04)
+          : mixHex(resolvedSurface, resolvedBg, 0.35));
+
+      root.style.setProperty("--surface", resolvedSurface);
+      root.style.setProperty("--surface-2", surface2);
+      root.style.setProperty(
+        "--border",
+        surfaceDark ? "rgba(255, 255, 255, 0.14)" : "rgba(18, 28, 38, 0.12)"
+      );
+      root.style.setProperty("--text", surfaceDark ? "#f4f6f9" : "#14202b");
+      root.style.setProperty(
+        "--text-muted",
+        surfaceDark ? "rgba(244, 246, 249, 0.68)" : "rgba(20, 32, 43, 0.62)"
+      );
+      root.style.setProperty("--nav-bg", rgbaFromHex(resolvedSurface, 0.92));
+    }
+
+    if (isCustomPreset || customAccent) {
+      root.style.setProperty("--accent", resolvedAccent);
+      root.style.setProperty("--accent-soft", rgbaFromHex(resolvedAccent, surfaceDark ? 0.22 : 0.14));
+      root.style.setProperty("--accent-ink", accentDark ? "#ffffff" : "#111827");
+    }
+
+    if (isCustomPreset) {
+      root.dataset.colorScheme = (bgDark || surfaceDark) ? "dark" : "light";
+    }
   }
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute("content", (!neutral && trip?.theme?.bg) || preset.themeColor);
+    metaTheme.setAttribute("content", (!neutral && customBg) || preset.themeColor);
   }
 }
