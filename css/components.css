@@ -2595,62 +2595,8 @@ textarea {
 }
 
 /* =====================================================================
-   QUICK ADD MODAL (SAME HOTEL & CARRY OVER IDEAS)
+   QUICK ADD MODAL (COPY / MOVE ITEMS ACROSS DAYS)
    ===================================================================== */
-.qa-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  padding: 4px;
-  border-radius: 14px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-
-.qa-tab {
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  padding: 8px 10px;
-  border-radius: 11px;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.qa-tab.active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-}
-
-.qa-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 16px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-}
-
-.qa-section-label {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-muted);
-}
-
-.qa-hotel-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
-  border-radius: 13px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-
 .qa-hotel-thumb {
   width: 44px;
   height: 44px;
@@ -2686,7 +2632,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 290px;
+  max-height: min(420px, 52vh);
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -2712,12 +2658,25 @@ textarea {
   background: var(--accent-soft);
 }
 
+.qa-idea-row.is-disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.qa-idea-row.is-disabled:hover {
+  border-color: var(--border);
+}
+
 .qa-idea-check {
   width: 18px;
   height: 18px;
   accent-color: var(--accent);
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.qa-idea-check:disabled {
+  cursor: not-allowed;
 }
 
 .btn:disabled {

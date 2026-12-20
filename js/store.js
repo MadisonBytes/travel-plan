@@ -1140,6 +1140,136 @@ export function transferStopsToDay(items = [], targetDayId, { mode = "copy", asI
   return count;
 }
 
+/**
+ * Copy or move mixed itinerary items (stops, trip hotels, trip flights) to targetDayId in a single commit.
+ * Each item:
+ *   - { kind: "stop", sourceDayId, stopId }
+ *   - { kind: "hotel", hotelId, sourceDayId? }
+ *   - { kind: "flight", flightId, sourceDayId? }
+ */
+export function transferItemsToDay(items = [], targetDayId, { mode = "copy" } = {}) {
+  const trip = getActiveTrip();
+  if (!trip || !targetDayId || !Array.isArray(items) || !items.length) return 0;
+  const targetDay = trip.days.find(d => d.id === targetDayId);
+  if (!targetDay) return 0;
+
+  let count = 0;
+
+  items.forEach(item => {
+    if (!item || !item.kind) return;
+
+    if (item.kind === "stop") {
+      const { sourceDayId, stopId } = item;
+      if (!sourceDayId || !stopId || sourceDayId === targetDayId) return;
+      const sourceDay = trip.days.find(d => d.id === sourceDayId);
+      if (!sourceDay) return;
+      const idx = sourceDay.stops.findIndex(s => s.id === stopId);
+      if (idx < 0) return;
+      const orig = sourceDay.stops[idx];
+
+      if (mode === "move") {
+        sourceDay.stops.splice(idx, 1);
+        targetDay.stops.push(orig);
+        (trip.todos || []).forEach(td => {
+          if (td.stopId === orig.id) td.dayId = targetDay.id;
+        });
+        count++;
+      } else {
+        const cloned = normalizeStop({
+          ...orig,
+          id: generateId("stop"),
+          comments: [],
+          ...(orig.category === "hotel" ? { cost: 0, paid: false } : {})
+        });
+        targetDay.stops.push(cloned);
+        count++;
+      }
+      return;
+    }
+
+    if (item.kind === "hotel") {
+      const hotel = trip.hotels.find(h => h.id === item.hotelId);
+      if (!hotel) return;
+
+      const currentDayIds = new Set(Array.isArray(hotel.dayIds) ? hotel.dayIds : []);
+      trip.days.forEach(d => {
+        if (getHotelsForDay(trip, d).some(m => m.hotel.id === hotel.id)) {
+          currentDayIds.add(d.id);
+        }
+      });
+
+      if (mode === "move") {
+        if (item.sourceDayId && item.sourceDayId === targetDay.id) return;
+        if (item.sourceDayId) {
+          currentDayIds.delete(item.sourceDayId);
+          const srcDay = trip.days.find(d => d.id === item.sourceDayId);
+          if (srcDay && srcDay.hotelId === hotel.id) srcDay.hotelId = "";
+        } else {
+          trip.days.forEach(d => {
+            if (d.id !== targetDay.id && d.hotelId === hotel.id) d.hotelId = "";
+          });
+          currentDayIds.clear();
+        }
+        currentDayIds.add(targetDay.id);
+        hotel.dayIds = [...currentDayIds];
+
+        // Keep checkIn / checkOut consistent with remaining assigned days
+        const dated = trip.days
+          .filter(d => currentDayIds.has(d.id) && d.date)
+          .map(d => d.date)
+          .sort();
+        if (dated.length) {
+          hotel.checkIn = dated[0];
+          hotel.checkOut = dated.length > 1 ? dated[dated.length - 1] : "";
+        } else {
+          hotel.checkIn = "";
+          hotel.checkOut = "";
+        }
+        count++;
+      } else {
+        if (currentDayIds.has(targetDay.id)) return;
+        currentDayIds.add(targetDay.id);
+        hotel.dayIds = [...currentDayIds];
+        if (targetDay.date && hotel.checkIn) {
+          if (targetDay.date > (hotel.checkOut || hotel.checkIn)) {
+            hotel.checkOut = targetDay.date;
+          } else if (targetDay.date < hotel.checkIn) {
+            hotel.checkIn = targetDay.date;
+          }
+        }
+        count++;
+      }
+      return;
+    }
+
+    if (item.kind === "flight") {
+      const flight = trip.flights.find(f => f.id === item.flightId);
+      if (!flight) return;
+      const alreadyOnTarget = getFlightsForDay(trip, targetDay).some(f => f.id === flight.id);
+
+      if (mode === "move") {
+        if (alreadyOnTarget) return;
+        flight.dayId = targetDay.id;
+        if (targetDay.date) flight.date = targetDay.date;
+        count++;
+      } else {
+        if (alreadyOnTarget) return;
+        const cloned = normalizeFlight({
+          ...flight,
+          id: generateId("flight"),
+          dayId: targetDay.id,
+          date: targetDay.date || flight.date
+        });
+        trip.flights.push(cloned);
+        count++;
+      }
+    }
+  });
+
+  if (count > 0) commit();
+  return count;
+}
+
 /* =====================================================================
    HOTELS, FLIGHTS, SUGGESTIONS & EXPENSES CRUD
    ===================================================================== */

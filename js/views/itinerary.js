@@ -26,7 +26,7 @@ import {
   toggleStopPerson,
   toggleStopStar,
   toggleTodo,
-  transferStopsToDay,
+  transferItemsToDay,
   updateDay
 } from "../store.js";
 import { autofillStopWithAI, getGeminiKey } from "../ai.js";
@@ -826,92 +826,8 @@ function renderDayHotelQuickLinks(trip, day) {
 }
 
 /* =====================================================================
-   QUICK ADD: KEEP SAME HOTEL & CARRY OVER IDEAS BETWEEN DAYS
+   QUICK ADD: COPY OR MOVE ANY ACTIVITIES, HOTELS, FLIGHTS ACROSS DAYS
    ===================================================================== */
-function getDayHotelRefs(trip, day) {
-  if (!trip || !day) return [];
-  const refs = [];
-  const seen = new Set();
-
-  getHotelsForDay(trip, day).forEach(({ hotel }) => {
-    const key = hotel.name.trim().toLowerCase();
-    seen.add(key);
-    refs.push({
-      key: `hotel:${hotel.id}`,
-      kind: "hotel",
-      id: hotel.id,
-      sourceDayId: day.id,
-      name: hotel.name,
-      city: hotel.city || day.city || "",
-      image: hotel.image || "",
-      notes: hotel.notes || ""
-    });
-  });
-
-  (day.stops || [])
-    .filter(s => s.category === "hotel")
-    .forEach(s => {
-      const key = s.title.trim().toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      refs.push({
-        key: `stop:${day.id}:${s.id}`,
-        kind: "stop",
-        id: s.id,
-        sourceDayId: day.id,
-        name: s.title,
-        city: day.city || "",
-        image: s.image || "",
-        notes: s.notes || ""
-      });
-    });
-
-  return refs;
-}
-
-function getAllTripHotelRefs(trip) {
-  if (!trip) return [];
-  const refs = [];
-  const seen = new Set();
-
-  (trip.hotels || []).forEach(hotel => {
-    const key = hotel.name.trim().toLowerCase();
-    seen.add(key);
-    refs.push({
-      key: `hotel:${hotel.id}`,
-      kind: "hotel",
-      id: hotel.id,
-      sourceDayId: "",
-      name: hotel.name,
-      city: hotel.city || "",
-      image: hotel.image || "",
-      notes: hotel.notes || ""
-    });
-  });
-
-  (trip.days || []).forEach(d => {
-    (d.stops || [])
-      .filter(s => s.category === "hotel")
-      .forEach(s => {
-        const key = s.title.trim().toLowerCase();
-        if (seen.has(key)) return;
-        seen.add(key);
-        refs.push({
-          key: `stop:${d.id}:${s.id}`,
-          kind: "stop",
-          id: s.id,
-          sourceDayId: d.id,
-          name: s.title,
-          city: d.city || "",
-          image: s.image || "",
-          notes: s.notes || ""
-        });
-      });
-  });
-
-  return refs;
-}
-
 function isHotelRefOnDay(trip, day, hotelRef) {
   if (!trip || !day || !hotelRef) return false;
   const targetName = String(hotelRef.name || "").trim().toLowerCase();
@@ -952,372 +868,322 @@ function formatDayOptionLabel(d) {
   return extra ? `${d.label} — ${extra}` : d.label;
 }
 
+function formatDayRangeBadge(days) {
+  if (!days.length) return "Unassigned";
+  if (days.length === 1) return days[0].label;
+  if (days.length === 2) return `${days[0].label}, ${days[1].label}`;
+  return `${days[0].label}–${days[days.length - 1].label}`;
+}
+
 function openQuickAddModal(trip, day, modalApi, {
-  initialTab = "hotel",
   preselectSourceDayId = "",
   preselectTargetDayId = "",
-  preselectStopKey = ""
+  preselectItemKey = ""
 } = {}) {
   const { showModal, closeActiveModal } = modalApi;
   const initIdx = trip.days.findIndex(d => d.id === day.id);
-  const initPrevDay = initIdx > 0 ? trip.days[initIdx - 1] : null;
   const initNextDay = initIdx >= 0 && initIdx + 1 < trip.days.length ? trip.days[initIdx + 1] : null;
-
-  let activeTab = initialTab === "ideas" ? "ideas" : "hotel";
-
-  // Hotel tab state
-  const allHotels = getAllTripHotelRefs(trip);
-  let selectedHotelKey = allHotels[0]?.key || "";
-  const initCurHasHotel = getDayHotelRefs(trip, day).length > 0;
-  let hotelTargetDayId = initCurHasHotel
-    ? (initNextDay ? initNextDay.id : "__new__")
-    : day.id;
-
-  // Ideas tab state
   const otherDays = trip.days.filter(d => d.id !== day.id);
-  const defaultFromDay = preselectSourceDayId
-    || (initPrevDay && (initPrevDay.stops || []).some(s => !(s.time || "").trim()) ? initPrevDay.id : "")
-    || (otherDays.find(d => (d.stops || []).some(s => !(s.time || "").trim()))?.id || "")
-    || (otherDays.length ? "__all__" : day.id);
 
-  let fromDayId = defaultFromDay;
+  let fromDayId = preselectSourceDayId || "__all__";
   let toDayId = preselectTargetDayId
     || (preselectSourceDayId && preselectSourceDayId === day.id
       ? (initNextDay ? initNextDay.id : (otherDays[0]?.id || "__new__"))
       : day.id);
-  let includeScheduled = false;
   let transferMode = "copy"; // "copy" | "move"
-  const selectedStopKeys = new Set(preselectStopKey ? [preselectStopKey] : []);
+  const selectedKeys = new Set(preselectItemKey ? [preselectItemKey] : []);
 
-  const getCandidateStops = () => {
-    const sourceDays = fromDayId === "__all__"
-      ? trip.days.filter(d => d.id !== toDayId)
-      : trip.days.filter(d => d.id === fromDayId);
+  const countItemsOnDay = (d) => {
+    const stopsCnt = (d.stops || []).length;
+    const hotelsCnt = getHotelsForDay(trip, d).length;
+    const flightsCnt = getFlightsForDay(trip, d).length;
+    return stopsCnt + hotelsCnt + flightsCnt;
+  };
 
+  const getCandidateItems = () => {
+    const dayIndexMap = new Map(trip.days.map((d, idx) => [d.id, idx]));
     const rows = [];
-    sourceDays.forEach(sd => {
-      (sd.stops || []).forEach(s => {
-        const isIdea = !(s.time || "").trim();
-        if (!includeScheduled && !isIdea) return;
-        rows.push({
-          key: `${sd.id}::${s.id}`,
-          sourceDay: sd,
-          stop: s,
-          isIdea
+
+    if (fromDayId === "__all__") {
+      // 1. All stops & ideas across all days
+      trip.days.forEach((sd, dIdx) => {
+        (sd.stops || []).forEach((s, sIdx) => {
+          const isIdea = !(s.time || "").trim();
+          const cat = getCatMeta(s.category);
+          rows.push({
+            key: `stop::${sd.id}::${s.id}`,
+            kind: "stop",
+            sourceDayId: sd.id,
+            stopId: s.id,
+            title: s.title,
+            image: s.image || "",
+            icon: cat ? cat.icon : (isIdea ? "💡" : "📍"),
+            categoryLabel: cat ? `${cat.icon} ${cat.label}` : "",
+            timeBadge: isIdea ? "💡 Idea" : `🕒 ${s.time}`,
+            dayBadge: sd.label,
+            sortDayIdx: dIdx,
+            sortOrder: 1000 + sIdx,
+            payload: { kind: "stop", sourceDayId: sd.id, stopId: s.id }
+          });
         });
       });
+
+      // 2. All trip hotels (deduplicated, ordered by first day they appear on)
+      (trip.hotels || []).forEach((hotel, hIdx) => {
+        const matchedDays = trip.days.filter(d => getHotelsForDay(trip, d).some(m => m.hotel.id === hotel.id));
+        const firstIdx = matchedDays.length ? dayIndexMap.get(matchedDays[0].id) : trip.days.length;
+        const dateRange = formatDateRange(hotel.checkIn, hotel.checkOut);
+        rows.push({
+          key: `hotel::${hotel.id}`,
+          kind: "hotel",
+          hotelId: hotel.id,
+          sourceDayId: matchedDays.length === 1 ? matchedDays[0].id : "",
+          matchedDayIds: matchedDays.map(d => d.id),
+          title: hotel.name,
+          image: hotel.image || "",
+          icon: "🏨",
+          categoryLabel: hotel.city || (dateRange && dateRange !== "Dates TBD" ? `📅 ${dateRange}` : ""),
+          timeBadge: "🏨 Hotel",
+          dayBadge: formatDayRangeBadge(matchedDays),
+          sortDayIdx: firstIdx,
+          sortOrder: 2000 + hIdx,
+          payload: { kind: "hotel", hotelId: hotel.id, sourceDayId: "" }
+        });
+      });
+
+      // 3. All trip flights
+      (trip.flights || []).forEach((flight, fIdx) => {
+        const matchedDays = trip.days.filter(d => getFlightsForDay(trip, d).some(f => f.id === flight.id));
+        const firstIdx = matchedDays.length ? dayIndexMap.get(matchedDays[0].id) : trip.days.length;
+        const route = [flight.departure, flight.arrival].filter(Boolean).join(" → ");
+        rows.push({
+          key: `flight::${flight.id}`,
+          kind: "flight",
+          flightId: flight.id,
+          sourceDayId: matchedDays.length === 1 ? matchedDays[0].id : "",
+          matchedDayIds: matchedDays.map(d => d.id),
+          title: route || flight.flightNumber || "Flight",
+          image: "",
+          icon: "✈️",
+          categoryLabel: flight.flightNumber || "",
+          timeBadge: "✈️ Flight",
+          dayBadge: formatDayRangeBadge(matchedDays),
+          sortDayIdx: firstIdx,
+          sortOrder: 500 + fIdx,
+          payload: { kind: "flight", flightId: flight.id, sourceDayId: matchedDays[0]?.id || "" }
+        });
+      });
+
+      rows.sort((a, b) => (a.sortDayIdx - b.sortDayIdx) || (a.sortOrder - b.sortOrder));
+      return rows;
+    }
+
+    // Filtered to a single source day
+    const sd = trip.days.find(d => d.id === fromDayId);
+    if (!sd) return [];
+
+    // Flights on this day
+    getFlightsForDay(trip, sd).forEach(flight => {
+      const route = [flight.departure, flight.arrival].filter(Boolean).join(" → ");
+      rows.push({
+        key: `flight::${flight.id}`,
+        kind: "flight",
+        flightId: flight.id,
+        sourceDayId: sd.id,
+        matchedDayIds: [sd.id],
+        title: route || flight.flightNumber || "Flight",
+        image: "",
+        icon: "✈️",
+        categoryLabel: flight.flightNumber || "",
+        timeBadge: "✈️ Flight",
+        dayBadge: sd.label,
+        payload: { kind: "flight", flightId: flight.id, sourceDayId: sd.id }
+      });
     });
+
+    // Stops & ideas on this day
+    (sd.stops || []).forEach(s => {
+      const isIdea = !(s.time || "").trim();
+      const cat = getCatMeta(s.category);
+      rows.push({
+        key: `stop::${sd.id}::${s.id}`,
+        kind: "stop",
+        sourceDayId: sd.id,
+        stopId: s.id,
+        title: s.title,
+        image: s.image || "",
+        icon: cat ? cat.icon : (isIdea ? "💡" : "📍"),
+        categoryLabel: cat ? `${cat.icon} ${cat.label}` : "",
+        timeBadge: isIdea ? "💡 Idea" : `🕒 ${s.time}`,
+        dayBadge: sd.label,
+        payload: { kind: "stop", sourceDayId: sd.id, stopId: s.id }
+      });
+    });
+
+    // Hotels on this day
+    getHotelsForDay(trip, sd).forEach(({ hotel }) => {
+      const dateRange = formatDateRange(hotel.checkIn, hotel.checkOut);
+      rows.push({
+        key: `hotel::${hotel.id}`,
+        kind: "hotel",
+        hotelId: hotel.id,
+        sourceDayId: sd.id,
+        matchedDayIds: [sd.id],
+        title: hotel.name,
+        image: hotel.image || "",
+        icon: "🏨",
+        categoryLabel: hotel.city || (dateRange && dateRange !== "Dates TBD" ? `📅 ${dateRange}` : ""),
+        timeBadge: "🏨 Hotel",
+        dayBadge: sd.label,
+        payload: { kind: "hotel", hotelId: hotel.id, sourceDayId: sd.id }
+      });
+    });
+
     return rows;
   };
 
+  let lastScrollTop = 0;
+
   const renderModal = () => {
-    const curIdx = trip.days.findIndex(d => d.id === day.id);
-    const prevDay = curIdx > 0 ? trip.days[curIdx - 1] : null;
-    const nextDay = curIdx >= 0 && curIdx + 1 < trip.days.length ? trip.days[curIdx + 1] : null;
-    const curDayHotels = getDayHotelRefs(trip, day);
-    const prevDayHotels = prevDay ? getDayHotelRefs(trip, prevDay) : [];
-    const missingPrevHotels = prevDayHotels.filter(h => !isHotelRefOnDay(trip, day, h));
-    const refreshedAllHotels = getAllTripHotelRefs(trip);
-    if (refreshedAllHotels.length && !refreshedAllHotels.some(h => h.key === selectedHotelKey)) {
-      selectedHotelKey = refreshedAllHotels[0].key;
-    }
+    const existingList = document.querySelector(".qa-ideas-list");
+    if (existingList) lastScrollTop = existingList.scrollTop;
 
-    const candidates = getCandidateStops();
-    const validKeySet = new Set(candidates.map(c => c.key));
-    for (const k of [...selectedStopKeys]) {
-      if (!validKeySet.has(k)) selectedStopKeys.delete(k);
-    }
-
+    const candidates = getCandidateItems();
     const targetDayObj = trip.days.find(d => d.id === toDayId) || null;
-    const targetTitles = new Set(
+    const toDayLabel = targetDayObj ? targetDayObj.label : `Day ${trip.days.length + 1}`;
+    const targetStopTitles = new Set(
       (targetDayObj?.stops || []).map(s => s.title.trim().toLowerCase())
     );
-    const toDayLabel = targetDayObj ? targetDayObj.label : `Day ${trip.days.length + 1}`;
-    const selectedCount = selectedStopKeys.size;
 
-    const hotelTabHtml = `
-      <div class="stack" style="gap:12px;">
-        ${missingPrevHotels.length ? `
-          <div class="qa-section">
-            <div class="qa-section-label">From ${esc(prevDay.label)} &rarr; ${esc(day.label)}</div>
-            <div class="stack" style="gap:8px;">
-              ${missingPrevHotels.map(h => `
-                <div class="qa-hotel-row">
-                  <div class="qa-hotel-thumb">
-                    ${h.image ? `<img src="${esc(h.image)}" alt="${esc(h.name)}" />` : `<span>🏨</span>`}
-                  </div>
-                  <div class="qa-hotel-info">
-                    <div class="qa-hotel-name">${esc(h.name)}</div>
-                    ${h.city ? `<div class="small muted">${esc(h.city)}</div>` : ""}
-                  </div>
-                  <button type="button" class="btn btn-primary btn-sm" data-qa-keep-prev="${esc(h.key)}">
-                    + Keep Today
-                  </button>
-                </div>
-              `).join("")}
+    const isItemDisabled = (item) => {
+      if (!targetDayObj) return false;
+      if (item.kind === "stop") return item.sourceDayId === targetDayObj.id;
+      if (item.kind === "hotel") {
+        return isHotelRefOnDay(trip, targetDayObj, { kind: "hotel", id: item.hotelId, name: item.title });
+      }
+      if (item.kind === "flight") {
+        return getFlightsForDay(trip, targetDayObj).some(f => f.id === item.flightId);
+      }
+      return false;
+    };
+
+    const selectableCandidates = candidates.filter(c => !isItemDisabled(c));
+    const selectableKeySet = new Set(selectableCandidates.map(c => c.key));
+    for (const k of [...selectedKeys]) {
+      if (!selectableKeySet.has(k)) selectedKeys.delete(k);
+    }
+
+    const selectedCount = selectedKeys.size;
+    const allCount = (trip.days || []).reduce((sum, d) => sum + (d.stops || []).length, 0)
+      + (trip.hotels || []).length
+      + (trip.flights || []).length;
+
+    const sheet = showModal({
+      title: "Quick Add",
+      bodyHtml: `
+        <div class="stack" style="gap:12px;">
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="qa-from-day">From Day</label>
+              <select id="qa-from-day" class="control">
+                <option value="__all__" ${fromDayId === "__all__" ? "selected" : ""}>All Days (${allCount})</option>
+                ${trip.days.map(d => {
+                  const cnt = countItemsOnDay(d);
+                  return `
+                    <option value="${esc(d.id)}" ${d.id === fromDayId ? "selected" : ""}>
+                      ${esc(d.label)}${d.title ? ` — ${esc(d.title)}` : ""} (${cnt})
+                    </option>
+                  `;
+                }).join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="qa-to-day">To Day</label>
+              <select id="qa-to-day" class="control">
+                ${trip.days.map(d => `
+                  <option value="${esc(d.id)}" ${d.id === toDayId ? "selected" : ""}>${esc(formatDayOptionLabel(d))}</option>
+                `).join("")}
+                <option value="__new__" ${toDayId === "__new__" ? "selected" : ""}>+ Create Day ${trip.days.length + 1}</option>
+              </select>
             </div>
           </div>
-        ` : ""}
 
-        ${curDayHotels.length ? `
-          <div class="qa-section">
-            <div class="qa-section-label">Keep ${esc(day.label)}'s hotel for ${esc(nextDay ? nextDay.label : `Day ${trip.days.length + 1} (New Day)`)}</div>
-            <div class="stack" style="gap:8px;">
-              ${curDayHotels.map(h => {
-                const alreadyOnNext = nextDay ? isHotelRefOnDay(trip, nextDay, h) : false;
-                return `
-                  <div class="qa-hotel-row">
-                    <div class="qa-hotel-thumb">
-                      ${h.image ? `<img src="${esc(h.image)}" alt="${esc(h.name)}" />` : `<span>🏨</span>`}
-                    </div>
-                    <div class="qa-hotel-info">
-                      <div class="qa-hotel-name">${esc(h.name)}</div>
-                      ${h.city ? `<div class="small muted">${esc(h.city)}</div>` : ""}
-                    </div>
-                    ${alreadyOnNext
-                      ? `<span class="pill pill-accent">✓ On ${esc(nextDay.label)}</span>`
-                      : `<button type="button" class="btn btn-primary btn-sm" data-qa-keep-next="${esc(h.key)}">
-                          🏨 Keep for ${esc(nextDay ? nextDay.label : `Day ${trip.days.length + 1}`)}
-                        </button>`
-                    }
-                  </div>
-                `;
-              }).join("")}
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="layout-switch" role="group" aria-label="Copy or move">
+              <button type="button" class="layout-btn ${transferMode === "copy" ? "active" : ""}" data-qa-mode="copy">📋 Copy</button>
+              <button type="button" class="layout-btn ${transferMode === "move" ? "active" : ""}" data-qa-mode="move">⇄ Move</button>
             </div>
-          </div>
-        ` : ""}
 
-        ${refreshedAllHotels.length ? `
-          <div class="qa-section">
-            <div class="qa-section-label">Copy any trip hotel to another day</div>
-            <div class="form-grid-2">
-              <div class="field">
-                <label for="qa-hotel-pick">Hotel</label>
-                <select id="qa-hotel-pick" class="control">
-                  ${refreshedAllHotels.map(h => `
-                    <option value="${esc(h.key)}" ${h.key === selectedHotelKey ? "selected" : ""}>${esc(h.name)}</option>
-                  `).join("")}
-                </select>
+            ${selectableCandidates.length && fromDayId !== toDayId ? `
+              <div class="row" style="gap:8px;">
+                <span class="small muted">${selectableCandidates.length} available</span>
+                <button type="button" class="btn btn-ghost btn-sm" id="qa-toggle-select-all" style="padding:3px 9px; font-size:11.5px;">
+                  ${selectedCount === selectableCandidates.length ? "Clear All" : "Select All"}
+                </button>
               </div>
-              <div class="field">
-                <label for="qa-hotel-day">Target Day</label>
-                <select id="qa-hotel-day" class="control">
-                  ${trip.days.map(d => `
-                    <option value="${esc(d.id)}" ${d.id === hotelTargetDayId ? "selected" : ""}>${esc(formatDayOptionLabel(d))}</option>
-                  `).join("")}
-                  <option value="__new__" ${hotelTargetDayId === "__new__" ? "selected" : ""}>+ Create Day ${trip.days.length + 1}</option>
-                </select>
-              </div>
+            ` : ""}
+          </div>
+
+          ${fromDayId === toDayId ? `
+            <div class="ideas-empty-hint">
+              <span class="small muted">Pick two different days (or "+ Create Day ${trip.days.length + 1}") to copy or move items.</span>
             </div>
-            <div class="row" style="justify-content:flex-end; margin-top:4px;">
-              <button type="button" class="btn btn-soft btn-sm" id="qa-apply-hotel-any">🏨 Add Hotel to Selected Day</button>
-            </div>
-          </div>
-        ` : `
-          <div class="empty-state" style="padding:24px 16px;">
-            <h3>No hotels added yet</h3>
-            <p class="small">Add a Stay / Hotel to ${esc(day.label)} first, then you can carry it over to the next day with one tap.</p>
-            <button type="button" class="btn btn-primary btn-sm" id="qa-add-first-hotel" style="margin-top:10px;">+ Add Hotel to ${esc(day.label)}</button>
-          </div>
-        `}
-      </div>
-    `;
-
-    const ideasTabHtml = `
-      <div class="stack" style="gap:12px;">
-        <div class="form-grid-2">
-          <div class="field">
-            <label for="qa-from-day">From Day</label>
-            <select id="qa-from-day" class="control">
-              ${trip.days.length > 1 ? `<option value="__all__" ${fromDayId === "__all__" ? "selected" : ""}>All Other Days</option>` : ""}
-              ${trip.days.map(d => {
-                const ideaCnt = (d.stops || []).filter(s => !(s.time || "").trim()).length;
-                return `
-                  <option value="${esc(d.id)}" ${d.id === fromDayId ? "selected" : ""}>
-                    ${esc(d.label)}${d.title ? ` — ${esc(d.title)}` : ""} (${ideaCnt} ${ideaCnt === 1 ? "idea" : "ideas"})
-                  </option>
-                `;
-              }).join("")}
-            </select>
-          </div>
-          <div class="field">
-            <label for="qa-to-day">To Day</label>
-            <select id="qa-to-day" class="control">
-              ${trip.days.map(d => `
-                <option value="${esc(d.id)}" ${d.id === toDayId ? "selected" : ""}>${esc(formatDayOptionLabel(d))}</option>
-              `).join("")}
-              <option value="__new__" ${toDayId === "__new__" ? "selected" : ""}>+ Create Day ${trip.days.length + 1}</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-          <div class="layout-switch" role="group" aria-label="Filter items">
-            <button type="button" class="layout-btn ${!includeScheduled ? "active" : ""}" data-qa-scope="ideas">💡 Ideas Only</button>
-            <button type="button" class="layout-btn ${includeScheduled ? "active" : ""}" data-qa-scope="all">📋 All Stops</button>
-          </div>
-
-          <div class="layout-switch" role="group" aria-label="Copy or move">
-            <button type="button" class="layout-btn ${transferMode === "copy" ? "active" : ""}" data-qa-mode="copy">📋 Copy</button>
-            <button type="button" class="layout-btn ${transferMode === "move" ? "active" : ""}" data-qa-mode="move">⇄ Move</button>
-          </div>
-        </div>
-
-        ${fromDayId === toDayId ? `
-          <div class="ideas-empty-hint">
-            <span class="small muted">Pick two different days (or "+ Create Day ${trip.days.length + 1}") to carry ideas over.</span>
-          </div>
-        ` : candidates.length ? `
-          <div class="stack" style="gap:8px;">
-            <div class="row-between">
-              <span class="small muted">${candidates.length} ${candidates.length === 1 ? "item" : "items"} available</span>
-              <button type="button" class="btn btn-ghost btn-sm" id="qa-toggle-select-all" style="padding:3px 9px; font-size:11.5px;">
-                ${selectedCount === candidates.length ? "Clear All" : "Select All"}
-              </button>
-            </div>
+          ` : candidates.length ? `
             <div class="qa-ideas-list">
-              ${candidates.map(({ key, sourceDay, stop: s, isIdea }) => {
-                const cat = getCatMeta(s.category);
-                const checked = selectedStopKeys.has(key);
-                const alreadyThere = targetTitles.has(s.title.trim().toLowerCase());
+              ${candidates.map(item => {
+                const disabled = isItemDisabled(item);
+                const checked = !disabled && selectedKeys.has(item.key);
+                const sameNameOnTarget = !disabled && item.kind === "stop"
+                  && targetStopTitles.has(item.title.trim().toLowerCase());
                 return `
-                  <label class="qa-idea-row ${checked ? "is-selected" : ""}">
-                    <input type="checkbox" class="qa-idea-check" data-qa-pick-stop="${esc(key)}" ${checked ? "checked" : ""} />
+                  <label class="qa-idea-row ${checked ? "is-selected" : ""} ${disabled ? "is-disabled" : ""}">
+                    <input type="checkbox" class="qa-idea-check" data-qa-pick-item="${esc(item.key)}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} />
                     <div class="qa-hotel-thumb" style="width:40px; height:40px; border-radius:11px;">
-                      ${s.image ? `<img src="${esc(s.image)}" alt="${esc(s.title)}" />` : `<span>${cat ? cat.icon : "💡"}</span>`}
+                      ${item.image ? `<img src="${esc(item.image)}" alt="${esc(item.title)}" />` : `<span>${item.icon}</span>`}
                     </div>
                     <div class="qa-hotel-info">
-                      <div class="qa-hotel-name">${esc(s.title)}</div>
+                      <div class="qa-hotel-name">${esc(item.title)}</div>
                       <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:2px;">
-                        ${fromDayId === "__all__" ? `<span class="pill" style="font-size:10.5px; padding:1px 7px;">${esc(sourceDay.label)}</span>` : ""}
-                        ${isIdea ? `<span class="pill" style="font-size:10.5px; padding:1px 7px;">💡 Idea</span>` : `<span class="pill" style="font-size:10.5px; padding:1px 7px;">🕒 ${esc(s.time)}</span>`}
-                        ${cat ? `<span class="small muted">${cat.icon} ${esc(cat.label)}</span>` : ""}
-                        ${alreadyThere ? `<span class="pill pill-accent" style="font-size:10.5px; padding:1px 7px;">Already on ${esc(toDayLabel)}</span>` : ""}
+                        ${fromDayId === "__all__" ? `<span class="pill" style="font-size:10.5px; padding:1px 7px;">${esc(item.dayBadge)}</span>` : ""}
+                        <span class="pill" style="font-size:10.5px; padding:1px 7px;">${esc(item.timeBadge)}</span>
+                        ${item.categoryLabel ? `<span class="small muted">${esc(item.categoryLabel)}</span>` : ""}
+                        ${disabled ? `<span class="pill pill-accent" style="font-size:10.5px; padding:1px 7px;">On ${esc(toDayLabel)}</span>` : ""}
+                        ${sameNameOnTarget ? `<span class="pill pill-accent" style="font-size:10.5px; padding:1px 7px;">Already on ${esc(toDayLabel)}</span>` : ""}
                       </div>
                     </div>
                   </label>
                 `;
               }).join("")}
             </div>
-          </div>
-        ` : `
-          <div class="ideas-empty-hint">
-            <span class="small muted">
-              ${includeScheduled
-                ? "No stops found on the selected source day."
-                : "No untimed ideas on the selected day. Switch to \"All Stops\" or pick another day."}
-            </span>
-          </div>
-        `}
-      </div>
-    `;
-
-    const sheet = showModal({
-      title: "Quick Add",
-      bodyHtml: `
-        <div class="stack" style="gap:14px;">
-          <div class="qa-tabs" role="tablist">
-            <button type="button" class="qa-tab ${activeTab === "hotel" ? "active" : ""}" data-qa-tab="hotel" role="tab" aria-selected="${activeTab === "hotel"}">
-              🏨 Same Hotel
-            </button>
-            <button type="button" class="qa-tab ${activeTab === "ideas" ? "active" : ""}" data-qa-tab="ideas" role="tab" aria-selected="${activeTab === "ideas"}">
-              💡 Carry Over Ideas
-            </button>
-          </div>
-          ${activeTab === "hotel" ? hotelTabHtml : ideasTabHtml}
+          ` : `
+            <div class="ideas-empty-hint">
+              <span class="small muted">No activities, hotels, or flights found${fromDayId === "__all__" ? " in this trip yet." : " on the selected day."}</span>
+            </div>
+          `}
         </div>
       `,
-      footerHtml: activeTab === "ideas"
-        ? `
-          <button type="button" class="btn btn-ghost" id="qa-close">Cancel</button>
-          <button type="button" class="btn btn-primary" id="qa-submit-ideas" ${selectedCount === 0 || fromDayId === toDayId ? "disabled" : ""}>
-            ${transferMode === "move" ? "Move" : "Add"} ${selectedCount || ""} ${selectedCount === 1 ? "Item" : "Items"} to ${esc(toDayLabel)}
-          </button>
-        `
-        : `<button type="button" class="btn btn-ghost" id="qa-close">Done</button>`
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" id="qa-close">Cancel</button>
+        <button type="button" class="btn btn-primary" id="qa-submit" ${selectedCount === 0 || fromDayId === toDayId ? "disabled" : ""}>
+          ${transferMode === "move" ? "Move" : "Copy"} ${selectedCount || ""} ${selectedCount === 1 ? "Item" : "Items"} to ${esc(toDayLabel)}
+        </button>
+      `
     });
+
+    const newList = sheet.querySelector(".qa-ideas-list");
+    if (newList && lastScrollTop > 0) newList.scrollTop = lastScrollTop;
 
     sheet.querySelector("#qa-close")?.addEventListener("click", closeActiveModal);
 
-    sheet.querySelectorAll("[data-qa-tab]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        activeTab = btn.dataset.qaTab;
-        renderModal();
-      });
-    });
-
-    // Hotel tab handlers
-    sheet.querySelectorAll("[data-qa-keep-prev]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const ref = prevDayHotels.find(h => h.key === btn.dataset.qaKeepPrev);
-        if (ref && applyHotelRefToDay(trip, ref, day)) {
-          toast(`Kept "${ref.name}" for ${day.label}`);
-          renderModal();
-        }
-      });
-    });
-
-    sheet.querySelectorAll("[data-qa-keep-next]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const ref = curDayHotels.find(h => h.key === btn.dataset.qaKeepNext);
-        if (ref && keepHotelForNextDay(trip, day, ref)) {
-          closeActiveModal();
-        }
-      });
-    });
-
-    sheet.querySelector("#qa-hotel-pick")?.addEventListener("change", (e) => {
-      selectedHotelKey = e.target.value;
-    });
-
-    sheet.querySelector("#qa-hotel-day")?.addEventListener("change", (e) => {
-      hotelTargetDayId = e.target.value;
-    });
-
-    sheet.querySelector("#qa-apply-hotel-any")?.addEventListener("click", () => {
-      const ref = refreshedAllHotels.find(h => h.key === selectedHotelKey);
-      if (!ref) return;
-      let target = trip.days.find(d => d.id === hotelTargetDayId);
-      let createdNew = false;
-      if (hotelTargetDayId === "__new__") {
-        const res = ensureNextDay(trip.days[trip.days.length - 1].id, { select: false });
-        target = res.day;
-        createdNew = res.created;
-      }
-      if (!target) return;
-      if (isHotelRefOnDay(trip, target, ref)) {
-        toast(`"${ref.name}" is already on ${target.label}`);
-        return;
-      }
-      if (applyHotelRefToDay(trip, ref, target)) {
-        toast(createdNew
-          ? `Created ${target.label} & added "${ref.name}"`
-          : `Added "${ref.name}" to ${target.label}`);
-        closeActiveModal();
-      }
-    });
-
-    sheet.querySelector("#qa-add-first-hotel")?.addEventListener("click", () => {
-      openStopModal(trip, day, null, modalApi, { defaultCategory: "hotel" });
-    });
-
-    // Ideas tab handlers
     sheet.querySelector("#qa-from-day")?.addEventListener("change", (e) => {
       fromDayId = e.target.value;
-      selectedStopKeys.clear();
+      lastScrollTop = 0;
       renderModal();
     });
 
     sheet.querySelector("#qa-to-day")?.addEventListener("change", (e) => {
       toDayId = e.target.value;
       renderModal();
-    });
-
-    sheet.querySelectorAll("[data-qa-scope]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        includeScheduled = btn.dataset.qaScope === "all";
-        renderModal();
-      });
     });
 
     sheet.querySelectorAll("[data-qa-mode]").forEach(btn => {
@@ -1328,25 +1194,25 @@ function openQuickAddModal(trip, day, modalApi, {
     });
 
     sheet.querySelector("#qa-toggle-select-all")?.addEventListener("click", () => {
-      if (selectedStopKeys.size === candidates.length) {
-        selectedStopKeys.clear();
+      if (selectedKeys.size === selectableCandidates.length) {
+        selectedKeys.clear();
       } else {
-        candidates.forEach(c => selectedStopKeys.add(c.key));
+        selectableCandidates.forEach(c => selectedKeys.add(c.key));
       }
       renderModal();
     });
 
-    sheet.querySelectorAll("[data-qa-pick-stop]").forEach(chk => {
+    sheet.querySelectorAll("[data-qa-pick-item]").forEach(chk => {
       chk.addEventListener("change", () => {
-        const key = chk.dataset.qaPickStop;
-        if (chk.checked) selectedStopKeys.add(key);
-        else selectedStopKeys.delete(key);
+        const key = chk.dataset.qaPickItem;
+        if (chk.checked) selectedKeys.add(key);
+        else selectedKeys.delete(key);
         renderModal();
       });
     });
 
-    sheet.querySelector("#qa-submit-ideas")?.addEventListener("click", () => {
-      if (!selectedStopKeys.size || fromDayId === toDayId) return;
+    sheet.querySelector("#qa-submit")?.addEventListener("click", () => {
+      if (!selectedKeys.size || fromDayId === toDayId) return;
       let target = trip.days.find(d => d.id === toDayId);
       let createdNew = false;
       if (toDayId === "__new__") {
@@ -1356,20 +1222,17 @@ function openQuickAddModal(trip, day, modalApi, {
       }
       if (!target) return;
 
-      const items = [...selectedStopKeys].map(k => {
-        const [sourceDayId, stopId] = k.split("::");
-        return { sourceDayId, stopId };
-      });
+      const byKey = new Map(candidates.map(c => [c.key, c]));
+      const items = [...selectedKeys]
+        .map(k => byKey.get(k)?.payload)
+        .filter(Boolean);
 
-      const count = transferStopsToDay(items, target.id, {
-        mode: transferMode,
-        asIdea: !includeScheduled
-      });
+      const count = transferItemsToDay(items, target.id, { mode: transferMode });
 
       closeActiveModal();
       if (count > 0) {
-        const verb = transferMode === "move" ? "Moved" : "Added";
-        const noun = count === 1 ? "idea" : "ideas";
+        const verb = transferMode === "move" ? "Moved" : "Copied";
+        const noun = count === 1 ? "item" : "items";
         toast(createdNew
           ? `Created ${target.label} & ${verb.toLowerCase()} ${count} ${noun}`
           : `${verb} ${count} ${noun} to ${target.label}`);
@@ -2202,7 +2065,7 @@ export function renderItineraryView(container, state, trip, modalApi) {
   });
 
   container.querySelector("#btn-quick-add")?.addEventListener("click", () => {
-    openQuickAddModal(trip, day, modalApi, { initialTab: "hotel" });
+    openQuickAddModal(trip, day, modalApi);
   });
 
   container.querySelector("#btn-add-stop")?.addEventListener("click", () => {
@@ -2214,7 +2077,7 @@ export function renderItineraryView(container, state, trip, modalApi) {
   });
 
   container.querySelector("#btn-import-ideas")?.addEventListener("click", () => {
-    openQuickAddModal(trip, day, modalApi, { initialTab: "ideas" });
+    openQuickAddModal(trip, day, modalApi);
   });
 
   container.querySelectorAll("[data-keep-hotel-next]").forEach(btn => {
@@ -2247,9 +2110,8 @@ export function renderItineraryView(container, state, trip, modalApi) {
     btn.addEventListener("click", () => {
       const stopId = btn.dataset.sendIdea;
       openQuickAddModal(trip, day, modalApi, {
-        initialTab: "ideas",
         preselectSourceDayId: day.id,
-        preselectStopKey: `${day.id}::${stopId}`
+        preselectItemKey: `stop::${day.id}::${stopId}`
       });
     });
   });
