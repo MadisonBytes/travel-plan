@@ -172,8 +172,6 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
   const { showModal, closeActiveModal, openSettingsModal, openPeopleModal } = modalApi;
   const isEditing = Boolean(stop);
   let imageUrl = stop?.image || "";
-  let stopLat = stop?.lat ?? null;
-  let stopLng = stop?.lng ?? null;
   let isStarred = isEditing ? Boolean(stop?.starred) : !defaultAsIdea && false;
   const selectedPeopleIds = new Set(stop?.peopleIds || []);
   let preAutofillSnapshot = null;
@@ -618,10 +616,6 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
         notes: snap.notes || f.notes,
         linkedTodos: [...linkedTodos, ...aiTodosAdded]
       });
-      if (f.lat != null && f.lng != null) {
-        stopLat = f.lat;
-        stopLng = f.lng;
-      }
       undoBtn?.classList.remove("hidden");
 
       const extras = [];
@@ -695,8 +689,6 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
       peopleIds: [...selectedPeopleIds],
       mapLink: mapEl.value.trim() || title,
       website: webEl.value.trim(),
-      lat: stopLat,
-      lng: stopLng,
       image: imageUrl,
       notes: notesEl.value.trim()
     });

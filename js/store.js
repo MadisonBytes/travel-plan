@@ -67,19 +67,27 @@ function coord(val, min, max) {
 function resolveCoords(raw = {}) {
   const lat = coord(raw.lat, -90, 90);
   const lng = coord(raw.lng, -180, 180);
-  if (lat != null && lng != null && !(lat === 0 && lng === 0)) {
-    return { lat, lng };
+  const hasStored = lat != null && lng != null && !(lat === 0 && lng === 0);
+  const isManual = Boolean(raw.coordsManual);
+
+  if (isManual && hasStored) {
+    return { lat, lng, coordsManual: true };
   }
   const fromLink = extractCoordsFromMapLink(raw.mapLink);
-  if (fromLink) return fromLink;
-  return { lat: null, lng: null };
+  if (fromLink) {
+    return { lat: fromLink.lat, lng: fromLink.lng, coordsManual: false };
+  }
+  if (hasStored) {
+    return { lat, lng, coordsManual: false };
+  }
+  return { lat: null, lng: null, coordsManual: false };
 }
 
 function normalizeStop(raw = {}) {
   const rawComments = Array.isArray(raw.comments)
     ? raw.comments.map(normalizeStopComment).filter(c => c.text)
     : [];
-  const { lat, lng } = resolveCoords(raw);
+  const { lat, lng, coordsManual } = resolveCoords(raw);
   return {
     id: str(raw.id || generateId("stop")),
     time: str(raw.time),
@@ -92,6 +100,7 @@ function normalizeStop(raw = {}) {
     website: str(raw.website),
     lat,
     lng,
+    coordsManual,
     cost: num(raw.cost),
     paid: Boolean(raw.paid),
     starred: Boolean(raw.starred),
@@ -120,7 +129,7 @@ function normalizeDay(raw = {}, index = 0) {
 }
 
 function normalizeHotel(raw = {}) {
-  const { lat, lng } = resolveCoords(raw);
+  const { lat, lng, coordsManual } = resolveCoords(raw);
   return {
     id: str(raw.id || generateId("hotel")),
     name: str(raw.name, "Hotel"),
@@ -135,6 +144,7 @@ function normalizeHotel(raw = {}) {
     website: str(raw.website),
     lat,
     lng,
+    coordsManual,
     cost: num(raw.cost),
     paid: Boolean(raw.paid),
     notes: str(raw.notes)
@@ -158,7 +168,7 @@ function normalizeFlight(raw = {}) {
 }
 
 function normalizeSuggestion(raw = {}) {
-  const { lat, lng } = resolveCoords(raw);
+  const { lat, lng, coordsManual } = resolveCoords(raw);
   return {
     id: str(raw.id || generateId("place")),
     title: str(raw.title, "Saved Place"),
@@ -169,6 +179,7 @@ function normalizeSuggestion(raw = {}) {
     website: str(raw.website),
     lat,
     lng,
+    coordsManual,
     cost: num(raw.cost),
     notes: str(raw.notes)
   };
@@ -711,7 +722,16 @@ export function saveStop(dayId, stopData) {
   if (!day) return null;
   const existing = stopData.id ? day.stops.find(s => s.id === stopData.id) : null;
   if (existing) {
-    Object.assign(existing, normalizeStop({ ...existing, ...stopData }));
+    const merged = { ...existing, ...stopData };
+    const locationChanged =
+      (stopData.mapLink !== undefined && String(stopData.mapLink || "").trim() !== String(existing.mapLink || "").trim()) ||
+      (stopData.title !== undefined && String(stopData.title || "").trim() !== String(existing.title || "").trim());
+    if (locationChanged && !stopData.coordsManual) {
+      merged.lat = null;
+      merged.lng = null;
+      merged.coordsManual = false;
+    }
+    Object.assign(existing, normalizeStop(merged));
     (trip.todos || []).forEach(t => {
       if (t.stopId === existing.id) {
         t.stopTitle = existing.title;
@@ -766,9 +786,9 @@ export function moveStop(dayId, stopId, direction) {
   commit();
 }
 
-export function saveLocationCoords(kind, id, lat, lng, { dayId = "", silent = false } = {}) {
+export function saveLocationCoords(kind, id, lat, lng, { dayId = "", silent = false, manual = false } = {}) {
   const trip = getActiveTrip();
-  if (!trip || !Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (!trip) return false;
   let item = null;
   if (kind === "hotel") {
     item = (trip.hotels || []).find(h => h.id === id);
@@ -781,14 +801,47 @@ export function saveLocationCoords(kind, id, lat, lng, { dayId = "", silent = fa
     item = day?.stops?.find(s => s.id === id) || null;
   }
   if (!item) return false;
-  item.lat = lat;
-  item.lng = lng;
+  if (lat == null || lng == null) {
+    item.lat = null;
+    item.lng = null;
+    item.coordsManual = false;
+  } else {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+    item.lat = lat;
+    item.lng = lng;
+    item.coordsManual = Boolean(manual);
+  }
   if (silent) {
     writeLocalAndScheduleCloud(state);
   } else {
     commit();
   }
   return true;
+}
+
+export function resetAutoGeocodedCoords() {
+  const trip = getActiveTrip();
+  if (!trip) return 0;
+  let cleared = 0;
+  const clearIfAuto = (item) => {
+    if (!item || item.coordsManual) return;
+    const fromLink = extractCoordsFromMapLink(item.mapLink);
+    if (fromLink) {
+      item.lat = fromLink.lat;
+      item.lng = fromLink.lng;
+      return;
+    }
+    if (item.lat != null || item.lng != null) {
+      item.lat = null;
+      item.lng = null;
+      cleared++;
+    }
+  };
+  (trip.hotels || []).forEach(clearIfAuto);
+  (trip.days || []).forEach(d => (d.stops || []).forEach(clearIfAuto));
+  (trip.suggestions || []).forEach(clearIfAuto);
+  commit();
+  return cleared;
 }
 
 export function toggleStopStar(dayId, stopId) {
@@ -960,7 +1013,20 @@ function upsertCollectionItem(collectionKey, normalizer, itemData) {
   const list = trip[collectionKey];
   const existing = itemData.id ? list.find(x => x.id === itemData.id) : null;
   if (existing) {
-    Object.assign(existing, normalizer({ ...existing, ...itemData }));
+    const merged = { ...existing, ...itemData };
+    if (collectionKey === "hotels" || collectionKey === "suggestions") {
+      const locationChanged =
+        (itemData.mapLink !== undefined && String(itemData.mapLink || "").trim() !== String(existing.mapLink || "").trim()) ||
+        (itemData.name !== undefined && String(itemData.name || "").trim() !== String(existing.name || "").trim()) ||
+        (itemData.title !== undefined && String(itemData.title || "").trim() !== String(existing.title || "").trim()) ||
+        (itemData.city !== undefined && String(itemData.city || "").trim() !== String(existing.city || "").trim());
+      if (locationChanged && !itemData.coordsManual) {
+        merged.lat = null;
+        merged.lng = null;
+        merged.coordsManual = false;
+      }
+    }
+    Object.assign(existing, normalizer(merged));
     commit();
     return existing;
   }

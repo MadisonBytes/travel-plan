@@ -2527,3 +2527,67 @@ textarea {
   border-color: rgba(220, 38, 38, 0.25);
   color: var(--danger);
 }
+
+/* Fix / Set Pin Modal */
+.pin-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 185px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.pin-result-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.pin-result-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.pin-result-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pin-result-addr {
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.pin-picker-map-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pin-picker-map {
+  width: 100%;
+  height: 240px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  z-index: 1;
+}
+
+.pin-picker-coords {
+  text-align: center;
+  font-size: 11.5px;
+}

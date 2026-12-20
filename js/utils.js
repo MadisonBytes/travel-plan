@@ -81,32 +81,40 @@ export function extractCoordsFromMapLink(input) {
     lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 &&
     !(lat === 0 && lng === 0);
 
-  // Google Maps data params: !3dLAT!4dLNG (most accurate pin location)
-  const bangMatch = raw.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
-  if (bangMatch) {
-    const lat = Number(bangMatch[1]);
-    const lng = Number(bangMatch[2]);
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch (_) {
+    // keep raw
+  }
+
+  // Google Maps data params: !3dLAT!4dLNG (most accurate pin location — take the last match if multiple)
+  const bangMatches = [...decoded.matchAll(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/g)];
+  if (bangMatches.length > 0) {
+    const last = bangMatches[bangMatches.length - 1];
+    const lat = Number(last[1]);
+    const lng = Number(last[2]);
     if (isValid(lat, lng)) return { lat, lng };
   }
 
-  // Google Maps viewport: /@LAT,LNG,17z
-  const atMatch = raw.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-  if (atMatch) {
-    const lat = Number(atMatch[1]);
-    const lng = Number(atMatch[2]);
-    if (isValid(lat, lng)) return { lat, lng };
-  }
-
-  // Query param ?q=LAT,LNG or ?ll=LAT,LNG or ?destination=LAT,LNG
-  const paramMatch = raw.match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+)(?:%2C|,)\s*(-?\d+\.\d+)/i);
+  // Query param ?q=LAT,LNG or ?query=LAT,LNG or ?ll=LAT,LNG or ?center=LAT,LNG or ?destination=LAT,LNG
+  const paramMatch = decoded.match(/[?&](?:q|query|ll|sll|center|destination)=(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:[&#]|$)/i);
   if (paramMatch) {
     const lat = Number(paramMatch[1]);
     const lng = Number(paramMatch[2]);
     if (isValid(lat, lng)) return { lat, lng };
   }
 
+  // Google Maps viewport: /@LAT,LNG,17z
+  const atMatch = decoded.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+  if (atMatch) {
+    const lat = Number(atMatch[1]);
+    const lng = Number(atMatch[2]);
+    if (isValid(lat, lng)) return { lat, lng };
+  }
+
   // Plain "lat, lng"
-  const plainMatch = raw.match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/);
+  const plainMatch = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
   if (plainMatch) {
     const lat = Number(plainMatch[1]);
     const lng = Number(plainMatch[2]);
@@ -114,6 +122,63 @@ export function extractCoordsFromMapLink(input) {
   }
 
   return null;
+}
+
+/**
+ * Extract a clean human-readable place/address query from a mapLink (URL or plain text).
+ * Returns "" for short links or raw coordinate strings.
+ */
+export function extractQueryFromMapLink(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return "";
+
+  const isCoordPair = (s) => /^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/.test(s);
+
+  // Plain text (not a URL)
+  if (!/^https?:\/\//i.test(raw)) {
+    return isCoordPair(raw) ? "" : raw;
+  }
+
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    const path = url.pathname;
+
+    if (host.includes("google.") && (path.startsWith("/maps") || host.startsWith("maps."))) {
+      const decodeClean = (s) => {
+        try {
+          return decodeURIComponent(s.replace(/\+/g, " ")).replace(/\s+/g, " ").trim();
+        } catch (_) {
+          return s.replace(/\+/g, " ").trim();
+        }
+      };
+
+      // /maps/place/<Place+Name>/...
+      const placeMatch = path.match(/\/maps\/place\/([^/]+)/i);
+      if (placeMatch && placeMatch[1]) {
+        const place = decodeClean(placeMatch[1]);
+        if (place && !isCoordPair(place)) return place;
+      }
+
+      // /maps/search/<Query>/...
+      const searchMatch = path.match(/\/maps\/search\/([^/]+)/i);
+      if (searchMatch && searchMatch[1]) {
+        const q = decodeClean(searchMatch[1]);
+        if (q && !isCoordPair(q)) return q;
+      }
+
+      // ?query=..., ?q=..., ?destination=...
+      const param = url.searchParams.get("query") || url.searchParams.get("q") || url.searchParams.get("destination");
+      if (param) {
+        const clean = decodeClean(param);
+        if (clean && !isCoordPair(clean)) return clean;
+      }
+    }
+  } catch (_) {
+    // ignore malformed URL
+  }
+
+  return "";
 }
 
 /**

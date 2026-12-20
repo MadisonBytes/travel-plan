@@ -1,8 +1,9 @@
-import { saveLocationCoords } from "../store.js";
+import { resetAutoGeocodedCoords, saveLocationCoords } from "../store.js";
 import {
   buildMapUrl,
   esc,
   extractCoordsFromMapLink,
+  extractQueryFromMapLink,
   formatDateRange,
   formatDistance,
   haversineKm,
@@ -10,7 +11,8 @@ import {
   toast
 } from "../utils.js";
 
-const GEO_CACHE_KEY = "travel_plan_geo_cache_v1";
+const GEO_CACHE_KEY = "travel_plan_geo_cache_v2";
+const CITY_ANCHOR_CACHE_KEY = "travel_plan_city_anchor_v1";
 
 const CATEGORY_ICONS = {
   sightseeing: "🏛️",
@@ -32,6 +34,9 @@ let refPoint = null; // { lat, lng, label, isGps } | null
 let locatingGps = false;
 let selectedLocKey = "";
 
+// Session-only failure set (never persisted so retries always work on reload or Re-check)
+const sessionFailedKeys = new Set();
+
 // Leaflet instance state (recreated when container is replaced)
 let leafletMap = null;
 let markerLayer = null;
@@ -40,70 +45,351 @@ let markerByKey = new Map();
 let geocodeRunId = 0;
 
 /* =====================================================================
-   GEOCODE CACHE & NOMINATIM LOOKUP
+   GEOCODE CACHE & MULTI-PROVIDER LOOKUP (PHOTON + NOMINATIM)
    ===================================================================== */
-function readGeoCache() {
+function readJsonStorage(key) {
   try {
-    const raw = localStorage.getItem(GEO_CACHE_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : {};
   } catch (_) {
     return {};
   }
 }
 
-function writeGeoCache(cache) {
+function writeJsonStorage(key, obj) {
   try {
-    localStorage.setItem(GEO_CACHE_KEY, JSON.stringify(cache));
+    localStorage.setItem(key, JSON.stringify(obj));
   } catch (_) {
     // ignore quota errors
   }
 }
 
-function buildGeocodeQuery(loc) {
-  const parts = [];
-  const rawMap = String(loc.mapLink || "").trim();
-  if (rawMap && !/^https?:\/\//i.test(rawMap)) {
-    parts.push(rawMap);
-  } else if (loc.title) {
-    parts.push(loc.title);
+function clearGeoCaches() {
+  sessionFailedKeys.clear();
+  try {
+    localStorage.removeItem(GEO_CACHE_KEY);
+    localStorage.removeItem(CITY_ANCHOR_CACHE_KEY);
+    localStorage.removeItem("travel_plan_geo_cache_v1");
+  } catch (_) {
+    // ignore
   }
-  const city = String(loc.city || "").trim();
-  if (city && !parts.join(" ").toLowerCase().includes(city.toLowerCase())) {
-    parts.push(city);
-  }
-  return parts.join(", ").trim();
 }
 
-async function geocodeNominatim(query) {
-  if (!query) return null;
-  const cache = readGeoCache();
-  const key = query.toLowerCase();
-  if (cache[key] !== undefined) {
-    return cache[key]; // { lat, lng } or null
+function isMultiPlaceList(str) {
+  return /[•|;]/.test(String(str || ""));
+}
+
+function splitDestinationParts(dest) {
+  return String(dest || "")
+    .split(/[•|;]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function getCleanCityForItem(itemCity, trip) {
+  const c = String(itemCity || "").trim();
+  if (c && !isMultiPlaceList(c)) return c;
+  const dest = String(trip?.destination || "").trim();
+  if (dest && !isMultiPlaceList(dest)) return dest;
+  return "";
+}
+
+function getTripRegionHint(trip) {
+  const title = String(trip?.title || "").trim();
+  const dest = String(trip?.destination || "").trim();
+  // If destination is a single place/region, prefer it; otherwise use trip title if it looks like a place (e.g. "Japan")
+  if (dest && !isMultiPlaceList(dest)) return dest;
+  if (title && !/\b(road\s*trip|trip|vacation|getaway|holiday|weekend)\b/i.test(title)) {
+    return title;
   }
-  try {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`;
-    const res = await fetch(url, {
-      headers: { Accept: "application/json" }
+  const parts = splitDestinationParts(dest);
+  return parts[0] || "";
+}
+
+function simplifyPlaceTitle(title) {
+  const clean = String(title || "")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\b(stop|visit|lunch|dinner|breakfast|brunch|coffee|walk|tour|optional|local)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  // Split compound titles like "Miyajima & Itsukushima Shrine" -> try the more specific part(s)
+  const parts = clean
+    .split(/\s*(?:&|\band\b|\/|\||–|—)\s*/i)
+    .map(p => p.trim())
+    .filter(p => p.length >= 3);
+  return { clean, parts };
+}
+
+function appendContextIfMissing(base, context) {
+  const b = String(base || "").trim();
+  const c = String(context || "").trim();
+  if (!b) return "";
+  if (!c) return b;
+  if (b.toLowerCase().includes(c.toLowerCase())) return b;
+  return `${b}, ${c}`;
+}
+
+function buildGeocodeCandidates(loc, trip) {
+  const queries = [];
+  const seen = new Set();
+  const push = (q) => {
+    const clean = String(q || "").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length < 2) return;
+    const k = clean.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      queries.push(clean);
+    }
+  };
+
+  const city = getCleanCityForItem(loc.city, trip);
+  const region = getTripRegionHint(trip);
+  const contextFull = [city, region && !city.toLowerCase().includes(region.toLowerCase()) ? region : ""]
+    .filter(Boolean)
+    .join(", ");
+
+  const fromLinkQuery = extractQueryFromMapLink(loc.mapLink);
+  const title = String(loc.title || "").trim();
+
+  // 1. Extracted query from mapLink (most specific, e.g. pasted Google Maps place/search or typed address)
+  if (fromLinkQuery) {
+    push(appendContextIfMissing(fromLinkQuery, contextFull));
+    if (city && city !== contextFull) push(appendContextIfMissing(fromLinkQuery, city));
+    push(fromLinkQuery);
+  }
+
+  // 2. Place title + city/region
+  if (title) {
+    push(appendContextIfMissing(title, contextFull));
+    if (city && city !== contextFull) push(appendContextIfMissing(title, city));
+  }
+
+  // 3. Simplified / split compound titles (e.g. "Genbaku Dome & Peace Park" -> "Genbaku Dome, Hiroshima")
+  if (title) {
+    const { clean, parts } = simplifyPlaceTitle(title);
+    if (clean && clean.toLowerCase() !== title.toLowerCase()) {
+      push(appendContextIfMissing(clean, city || region));
+    }
+    // Try longest / most specific sub-parts first
+    [...parts].sort((a, b) => b.length - a.length).forEach(part => {
+      push(appendContextIfMissing(part, city || region));
     });
-    if (!res.ok) return null;
+  }
+
+  return queries;
+}
+
+function formatPhotonAddress(props = {}) {
+  const parts = [
+    props.name,
+    [props.housenumber, props.street].filter(Boolean).join(" "),
+    props.district || props.locality,
+    props.city || props.town || props.village,
+    props.state,
+    props.country
+  ].filter(Boolean);
+  // Deduplicate adjacent identical tokens
+  const dedup = [];
+  for (const p of parts) {
+    if (!dedup.some(x => x.toLowerCase() === p.toLowerCase())) dedup.push(p);
+  }
+  return dedup.join(", ");
+}
+
+async function searchPhoton(query, { bias = null, limit = 5 } = {}) {
+  if (!query) return [];
+  try {
+    let url = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=${limit}&lang=en`;
+    if (bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lng)) {
+      url += `&lat=${bias.lat.toFixed(4)}&lon=${bias.lng.toFixed(4)}`;
+    }
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) return [];
     const data = await res.json();
-    if (Array.isArray(data) && data.length > 0) {
-      const lat = Number(data[0].lat);
-      const lng = Number(data[0].lon);
-      if (Number.isFinite(lat) && Number.isFinite(lng)) {
-        const result = { lat, lng };
-        cache[key] = result;
-        writeGeoCache(cache);
-        return result;
+    const features = Array.isArray(data?.features) ? data.features : [];
+    return features
+      .map(f => {
+        const coords = f?.geometry?.coordinates;
+        const lng = Number(coords?.[0]);
+        const lat = Number(coords?.[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        const props = f.properties || {};
+        return {
+          lat,
+          lng,
+          name: props.name || query,
+          label: formatPhotonAddress(props) || query,
+          source: "photon"
+        };
+      })
+      .filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+
+async function searchNominatim(query, { bias = null, limit = 5 } = {}) {
+  if (!query) return [];
+  try {
+    let url = `https://nominatim.openstreetmap.org/search?format=json&limit=${limit}&q=${encodeURIComponent(query)}`;
+    if (bias && Number.isFinite(bias.lat) && Number.isFinite(bias.lng)) {
+      const d = 1.5; // ~150km viewbox bias (not bounded=1, just preferred)
+      url += `&viewbox=${(bias.lng - d).toFixed(4)},${(bias.lat + d).toFixed(4)},${(bias.lng + d).toFixed(4)},${(bias.lat - d).toFixed(4)}`;
+    }
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!Array.isArray(data)) return [];
+    return data
+      .map(item => {
+        const lat = Number(item.lat);
+        const lng = Number(item.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        return {
+          lat,
+          lng,
+          name: item.name || item.display_name?.split(",")[0] || query,
+          label: item.display_name || query,
+          source: "nominatim"
+        };
+      })
+      .filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+
+function pickBestCandidate(candidates, { cityAnchor = null, tripAnchor = null } = {}) {
+  if (!candidates.length) return null;
+
+  // If we have a city anchor, strongly prefer candidates within a reasonable radius of that city
+  if (cityAnchor) {
+    const scored = candidates.map((c, idx) => ({
+      ...c,
+      distKm: haversineKm(cityAnchor, c),
+      idx
+    }));
+    const local = scored.filter(c => c.distKm <= 120);
+    if (local.length > 0) {
+      // Among local results, prefer top-ranked ones unless another is drastically closer
+      local.sort((a, b) => (a.idx * 8 + a.distKm) - (b.idx * 8 + b.distKm));
+      return local[0];
+    }
+    // Wider regional fallback (e.g. day trip / road trip stop near city)
+    const regional = scored.filter(c => c.distKm <= 600);
+    if (regional.length > 0) {
+      regional.sort((a, b) => a.distKm - b.distKm);
+      return regional[0];
+    }
+    // Reject obvious wrong-continent matches when cityAnchor is known
+    return null;
+  }
+
+  if (tripAnchor) {
+    const scored = candidates.map((c, idx) => ({
+      ...c,
+      distKm: haversineKm(tripAnchor, c),
+      idx
+    }));
+    const inRegion = scored.filter(c => c.distKm <= 1800);
+    if (inRegion.length > 0) {
+      inRegion.sort((a, b) => (a.idx * 25 + a.distKm) - (b.idx * 25 + b.distKm));
+      return inRegion[0];
+    }
+  }
+
+  return candidates[0];
+}
+
+async function resolveAnchorCoords(placeName, bias = null) {
+  const clean = String(placeName || "").trim();
+  if (!clean) return null;
+  const cache = readJsonStorage(CITY_ANCHOR_CACHE_KEY);
+  const key = clean.toLowerCase();
+  if (cache[key] && Number.isFinite(cache[key].lat) && Number.isFinite(cache[key].lng)) {
+    return cache[key];
+  }
+  const results = await searchPhoton(clean, { bias, limit: 3 });
+  const best = pickBestCandidate(results, { tripAnchor: bias }) || (await searchNominatim(clean, { bias, limit: 3 }))[0];
+  if (best) {
+    const coords = { lat: best.lat, lng: best.lng };
+    cache[key] = coords;
+    writeJsonStorage(CITY_ANCHOR_CACHE_KEY, cache);
+    return coords;
+  }
+  return null;
+}
+
+async function geocodeLocationSmart(loc, trip, { cityAnchor = null, tripAnchor = null } = {}) {
+  const queries = buildGeocodeCandidates(loc, trip);
+  if (!queries.length) return null;
+
+  const cache = readJsonStorage(GEO_CACHE_KEY);
+  const bias = cityAnchor || tripAnchor;
+
+  // Check cache first across candidate queries
+  for (const q of queries) {
+    const key = q.toLowerCase();
+    const cached = cache[key];
+    if (cached && Number.isFinite(cached.lat) && Number.isFinite(cached.lng)) {
+      if (!cityAnchor || haversineKm(cityAnchor, cached) <= 600) {
+        return cached;
       }
     }
-    cache[key] = null;
-    writeGeoCache(cache);
-    return null;
-  } catch (_) {
-    return null;
   }
+
+  // 1. Try Photon first (fast, fuzzy-friendly, supports lat/lon bias)
+  for (let i = 0; i < Math.min(queries.length, 3); i++) {
+    const q = queries[i];
+    const results = await searchPhoton(q, { bias, limit: 5 });
+    const best = pickBestCandidate(results, { cityAnchor, tripAnchor });
+    if (best) {
+      const coords = { lat: best.lat, lng: best.lng };
+      cache[queries[0].toLowerCase()] = coords;
+      cache[q.toLowerCase()] = coords;
+      writeJsonStorage(GEO_CACHE_KEY, cache);
+      return coords;
+    }
+  }
+
+  // 2. Fallback to Nominatim for top 2 queries
+  for (let i = 0; i < Math.min(queries.length, 2); i++) {
+    const q = queries[i];
+    const results = await searchNominatim(q, { bias, limit: 5 });
+    const best = pickBestCandidate(results, { cityAnchor, tripAnchor });
+    if (best) {
+      const coords = { lat: best.lat, lng: best.lng };
+      cache[queries[0].toLowerCase()] = coords;
+      cache[q.toLowerCase()] = coords;
+      writeJsonStorage(GEO_CACHE_KEY, cache);
+      return coords;
+    }
+    if (i === 0 && queries.length > 1) {
+      await new Promise(r => setTimeout(r, 900));
+    }
+  }
+
+  return null;
+}
+
+async function searchPlacesForPicker(query, bias = null) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  const [photonRes, nomRes] = await Promise.all([
+    searchPhoton(q, { bias, limit: 5 }),
+    searchNominatim(q, { bias, limit: 5 })
+  ]);
+  const combined = [...photonRes, ...nomRes];
+  // Deduplicate results that are within 150m of each other
+  const unique = [];
+  for (const item of combined) {
+    const dup = unique.some(u => haversineKm(u, item) < 0.15);
+    if (!dup) unique.push(item);
+  }
+  if (bias) {
+    unique.sort((a, b) => haversineKm(bias, a) - haversineKm(bias, b));
+  }
+  return unique.slice(0, 6);
 }
 
 /* =====================================================================
@@ -111,18 +397,30 @@ async function geocodeNominatim(query) {
    ===================================================================== */
 function collectTripLocations(trip) {
   const locations = [];
-  const cache = readGeoCache();
+  const cache = readJsonStorage(GEO_CACHE_KEY);
 
-  const resolveLocCoords = (item, fallbackQuery) => {
-    if (item.lat != null && item.lng != null && Number.isFinite(Number(item.lat)) && Number.isFinite(Number(item.lng))) {
-      return { lat: Number(item.lat), lng: Number(item.lng) };
+  const resolveLocCoords = (item, fallbackQueries) => {
+    const hasStored =
+      item.lat != null && item.lng != null &&
+      Number.isFinite(Number(item.lat)) && Number.isFinite(Number(item.lng)) &&
+      !(Number(item.lat) === 0 && Number(item.lng) === 0);
+
+    // 1. Manually placed pin always wins
+    if (item.coordsManual && hasStored) {
+      return { lat: Number(item.lat), lng: Number(item.lng), source: "manual" };
     }
+    // 2. Explicit coordinates inside a pasted Google Maps link win over stale auto-geocode
     const fromLink = extractCoordsFromMapLink(item.mapLink);
-    if (fromLink) return fromLink;
-    if (fallbackQuery) {
-      const cached = cache[fallbackQuery.toLowerCase()];
+    if (fromLink) return { ...fromLink, source: "link" };
+    // 3. Stored geocoded coords
+    if (hasStored) {
+      return { lat: Number(item.lat), lng: Number(item.lng), source: "stored" };
+    }
+    // 4. Local geocode cache
+    for (const q of fallbackQueries) {
+      const cached = cache[q.toLowerCase()];
       if (cached && Number.isFinite(cached.lat) && Number.isFinite(cached.lng)) {
-        return cached;
+        return { lat: cached.lat, lng: cached.lng, source: "cache" };
       }
     }
     return null;
@@ -130,7 +428,7 @@ function collectTripLocations(trip) {
 
   // 1. Hotels
   (trip.hotels || []).forEach(h => {
-    const city = h.city || trip.destination || "";
+    const city = getCleanCityForItem(h.city, trip);
     const draft = {
       key: `hotel:${h.id}`,
       kind: "hotel",
@@ -147,19 +445,20 @@ function collectTripLocations(trip) {
       website: h.website || "",
       notes: h.notes || "",
       starred: false,
-      time: ""
+      time: "",
+      coordsManual: Boolean(h.coordsManual)
     };
-    const q = buildGeocodeQuery(draft);
-    const coords = resolveLocCoords(h, q);
+    const queries = buildGeocodeCandidates(draft, trip);
+    const coords = resolveLocCoords(h, queries);
     draft.lat = coords?.lat ?? null;
     draft.lng = coords?.lng ?? null;
-    draft.geocodeQuery = q;
+    draft.geocodeQueries = queries;
     locations.push(draft);
   });
 
   // 2. Day stops (timed & untimed ideas)
   (trip.days || []).forEach(day => {
-    const dayCity = day.city || trip.destination || "";
+    const dayCity = getCleanCityForItem(day.city, trip);
     (day.stops || []).forEach(s => {
       const hasTime = Boolean((s.time || "").trim());
       const isHotelStop = s.category === "hotel";
@@ -179,20 +478,21 @@ function collectTripLocations(trip) {
         website: s.website || "",
         notes: s.notes || "",
         starred: Boolean(s.starred),
-        time: s.time || ""
+        time: s.time || "",
+        coordsManual: Boolean(s.coordsManual)
       };
-      const q = buildGeocodeQuery(draft);
-      const coords = resolveLocCoords(s, q);
+      const queries = buildGeocodeCandidates(draft, trip);
+      const coords = resolveLocCoords(s, queries);
       draft.lat = coords?.lat ?? null;
       draft.lng = coords?.lng ?? null;
-      draft.geocodeQuery = q;
+      draft.geocodeQueries = queries;
       locations.push(draft);
     });
   });
 
   // 3. Trip-level saved suggestions
   (trip.suggestions || []).forEach(sug => {
-    const city = sug.city || trip.destination || "";
+    const city = getCleanCityForItem(sug.city, trip);
     const draft = {
       key: `suggestion:${sug.id}`,
       kind: "suggestion",
@@ -209,17 +509,216 @@ function collectTripLocations(trip) {
       website: sug.website || "",
       notes: sug.notes || "",
       starred: false,
-      time: ""
+      time: "",
+      coordsManual: Boolean(sug.coordsManual)
     };
-    const q = buildGeocodeQuery(draft);
-    const coords = resolveLocCoords(sug, q);
+    const queries = buildGeocodeCandidates(draft, trip);
+    const coords = resolveLocCoords(sug, queries);
     draft.lat = coords?.lat ?? null;
     draft.lng = coords?.lng ?? null;
-    draft.geocodeQuery = q;
+    draft.geocodeQueries = queries;
     locations.push(draft);
   });
 
   return locations;
+}
+
+/* =====================================================================
+   FIX / SET PIN MODAL (SEARCH + PASTE MAPS LINK + TAP ON MAP)
+   ===================================================================== */
+function openFixPinModal(loc, trip, modalApi, allLocations, onSaved) {
+  const { showModal, closeActiveModal } = modalApi;
+  let pickedLat = loc.lat != null ? loc.lat : null;
+  let pickedLng = loc.lng != null ? loc.lng : null;
+  let pickerMap = null;
+  let pickerMarker = null;
+
+  // Compute a good default center for the mini-map
+  const pinnedOthers = allLocations.filter(l => l.lat != null && l.lng != null && l.key !== loc.key);
+  const sameCityPin = pinnedOthers.find(l => l.city && loc.city && l.city.toLowerCase() === loc.city.toLowerCase());
+  const defaultCenter = pickedLat != null && pickedLng != null
+    ? { lat: pickedLat, lng: pickedLng }
+    : sameCityPin
+      ? { lat: sameCityPin.lat, lng: sameCityPin.lng }
+      : pinnedOthers[0]
+        ? { lat: pinnedOthers[0].lat, lng: pinnedOthers[0].lng }
+        : { lat: 35.6762, lng: 139.6503 };
+
+  const initialQuery = [loc.title, loc.city].filter(Boolean).join(", ");
+
+  const sheet = showModal({
+    title: loc.lat != null ? "Fix Map Pin" : "Set Map Pin",
+    bodyHtml: `
+      <div class="stack" style="gap:12px;">
+        <div>
+          <strong>${esc(loc.icon)} ${esc(loc.title)}</strong>
+          <p class="small muted">Search for the exact spot, paste a Google Maps link or coordinates, or tap/drag the pin on the map.</p>
+        </div>
+
+        <form id="pin-search-form" class="row" style="gap:6px;">
+          <input
+            id="pin-search-input"
+            class="control"
+            type="text"
+            placeholder="Search place, address, or paste Google Maps link…"
+            value="${esc(initialQuery)}"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-soft btn-sm" id="btn-pin-search" style="white-space:nowrap;">🔍 Find</button>
+        </form>
+
+        <div id="pin-search-results" class="pin-search-results hidden"></div>
+
+        <div class="pin-picker-map-wrap">
+          <div id="pin-picker-map" class="pin-picker-map"></div>
+          <div class="pin-picker-coords small muted" id="pin-picker-coords">
+            ${pickedLat != null && pickedLng != null
+              ? `📍 ${pickedLat.toFixed(5)}, ${pickedLng.toFixed(5)} — tap map or drag pin to adjust`
+              : "Tap anywhere on the map to drop a pin"}
+          </div>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-ghost" id="btn-pin-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="btn-pin-save" ${pickedLat == null ? "disabled" : ""}>Save Pin</button>
+    `
+  });
+
+  const searchInput = sheet.querySelector("#pin-search-input");
+  const searchBtn = sheet.querySelector("#btn-pin-search");
+  const resultsEl = sheet.querySelector("#pin-search-results");
+  const coordsEl = sheet.querySelector("#pin-picker-coords");
+  const saveBtn = sheet.querySelector("#btn-pin-save");
+  const mapEl = sheet.querySelector("#pin-picker-map");
+
+  const cleanupAndClose = () => {
+    if (pickerMap) {
+      try { pickerMap.remove(); } catch (_) {}
+      pickerMap = null;
+    }
+    closeActiveModal();
+  };
+
+  const setPicked = (lat, lng, { pan = true, zoom = 15 } = {}) => {
+    pickedLat = lat;
+    pickedLng = lng;
+    if (saveBtn) saveBtn.disabled = false;
+    if (coordsEl) {
+      coordsEl.textContent = `📍 ${lat.toFixed(5)}, ${lng.toFixed(5)} — tap map or drag pin to adjust`;
+    }
+    if (pickerMap && window.L) {
+      if (!pickerMarker) {
+        pickerMarker = window.L.marker([lat, lng], { draggable: true }).addTo(pickerMap);
+        pickerMarker.on("dragend", () => {
+          const pos = pickerMarker.getLatLng();
+          setPicked(pos.lat, pos.lng, { pan: false });
+        });
+      } else {
+        pickerMarker.setLatLng([lat, lng]);
+      }
+      if (pan) {
+        pickerMap.setView([lat, lng], Math.max(pickerMap.getZoom(), zoom), { animate: true });
+      }
+    }
+  };
+
+  if (mapEl && window.L) {
+    pickerMap = window.L.map(mapEl, { zoomControl: true }).setView(
+      [defaultCenter.lat, defaultCenter.lng],
+      pickedLat != null ? 15 : 11
+    );
+    window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap",
+      maxZoom: 19
+    }).addTo(pickerMap);
+
+    if (pickedLat != null && pickedLng != null) {
+      setPicked(pickedLat, pickedLng, { pan: false });
+    }
+
+    pickerMap.on("click", (e) => {
+      setPicked(e.latlng.lat, e.latlng.lng, { pan: false });
+    });
+
+    setTimeout(() => pickerMap?.invalidateSize(), 120);
+  }
+
+  const runSearch = async () => {
+    const val = (searchInput?.value || "").trim();
+    if (!val) return;
+
+    // 1. Check if the user pasted a Google Maps URL with coordinates or raw "lat, lng"
+    const directCoords = extractCoordsFromMapLink(val);
+    if (directCoords) {
+      setPicked(directCoords.lat, directCoords.lng, { pan: true, zoom: 16 });
+      resultsEl.innerHTML = "";
+      resultsEl.classList.add("hidden");
+      toast("Pin snapped to coordinates from link");
+      return;
+    }
+
+    // 2. If it's a Google Maps URL without coords, extract the place query from it
+    const queryToSearch = extractQueryFromMapLink(val) || val;
+
+    searchBtn.disabled = true;
+    searchBtn.textContent = "…";
+    resultsEl.classList.remove("hidden");
+    resultsEl.innerHTML = `<div class="small muted" style="padding:8px;">Searching…</div>`;
+
+    try {
+      const bias = sameCityPin || (pickedLat != null ? { lat: pickedLat, lng: pickedLng } : defaultCenter);
+      const matches = await searchPlacesForPicker(queryToSearch, bias);
+      if (!matches.length) {
+        resultsEl.innerHTML = `<div class="small muted" style="padding:8px;">No matches found. Try adding the city/country, pasting a Google Maps link, or tapping on the map below.</div>`;
+        return;
+      }
+      resultsEl.innerHTML = matches.map((m, idx) => `
+        <button type="button" class="pin-result-item" data-pick-idx="${idx}">
+          <span class="pin-result-name">📍 ${esc(m.name)}</span>
+          <span class="pin-result-addr small muted">${esc(m.label)}</span>
+        </button>
+      `).join("");
+
+      resultsEl.querySelectorAll("[data-pick-idx]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const item = matches[Number(btn.dataset.pickIdx)];
+          if (!item) return;
+          setPicked(item.lat, item.lng, { pan: true, zoom: 16 });
+          resultsEl.classList.add("hidden");
+        });
+      });
+    } finally {
+      searchBtn.disabled = false;
+      searchBtn.textContent = "🔍 Find";
+    }
+  };
+
+  sheet.querySelector("#pin-search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runSearch();
+  });
+
+  searchInput?.addEventListener("paste", () => {
+    setTimeout(() => {
+      const val = (searchInput.value || "").trim();
+      const coords = extractCoordsFromMapLink(val);
+      if (coords) {
+        setPicked(coords.lat, coords.lng, { pan: true, zoom: 16 });
+        toast("Pin snapped to coordinates from pasted link");
+      }
+    }, 30);
+  });
+
+  sheet.querySelector("#btn-pin-cancel")?.addEventListener("click", cleanupAndClose);
+  sheet.querySelector("#btn-pin-save")?.addEventListener("click", () => {
+    if (pickedLat == null || pickedLng == null) return;
+    saveLocationCoords(loc.kind, loc.id, pickedLat, pickedLng, { dayId: loc.dayId, manual: true });
+    sessionFailedKeys.delete(loc.key);
+    cleanupAndClose();
+    toast(`Updated map pin for ${loc.title}`);
+    onSaved?.();
+  });
 }
 
 /* =====================================================================
@@ -263,7 +762,76 @@ function makeRefIcon(isGps) {
   });
 }
 
-function renderMapMarkers(locations, trip, modalApi, { fitBounds = true } = {}) {
+function addSingleMarker(loc, trip, modalApi, onFixPin) {
+  const L = window.L;
+  if (!leafletMap || !L || !markerLayer || loc.lat == null || loc.lng == null) return null;
+
+  const existing = markerByKey.get(loc.key);
+  if (existing) {
+    markerLayer.removeLayer(existing);
+    markerByKey.delete(loc.key);
+  }
+
+  const mapHref = buildMapUrl(loc.mapLink || loc.title, loc.city);
+  const distText = refPoint && Number.isFinite(loc.distanceKm)
+    ? `<div class="map-popup-dist">📏 ${esc(formatDistance(loc.distanceKm, distanceUnit))} away</div>`
+    : "";
+
+  const popupHtml = `
+    <div class="map-popup">
+      <div class="map-popup-sub">${esc(loc.subtitle || loc.dayLabel)}</div>
+      <div class="map-popup-title">${esc(loc.icon)} ${esc(loc.title)}</div>
+      ${distText}
+      <div class="map-popup-actions">
+        <a class="map-popup-link" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Directions</a>
+        <button type="button" class="map-popup-btn" data-popup-fix-pin="${esc(loc.key)}">📌 Fix Pin</button>
+        ${loc.kind === "stop" ? `<button type="button" class="map-popup-btn" data-popup-open-stop="${esc(loc.id)}" data-popup-day-id="${esc(loc.dayId)}">Details →</button>` : ""}
+      </div>
+    </div>
+  `;
+
+  const marker = L.marker([loc.lat, loc.lng], {
+    icon: makePinIcon(loc, selectedLocKey === loc.key)
+  })
+    .bindPopup(popupHtml)
+    .addTo(markerLayer);
+
+  marker.on("popupopen", (e) => {
+    const el = e.popup.getElement();
+    if (!el) return;
+    el.querySelector("[data-popup-open-stop]")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget;
+      modalApi.openStopDetail?.(trip.id, btn.dataset.popupDayId, btn.dataset.popupStopId || btn.dataset.popupOpenStop);
+    });
+    el.querySelector("[data-popup-fix-pin]")?.addEventListener("click", () => {
+      marker.closePopup();
+      onFixPin?.(loc);
+    });
+  });
+
+  markerByKey.set(loc.key, marker);
+  return marker;
+}
+
+function fitMapToMarkers() {
+  const L = window.L;
+  if (!leafletMap || !L) return;
+  const pts = [];
+  if (refPoint && Number.isFinite(refPoint.lat) && Number.isFinite(refPoint.lng)) {
+    pts.push([refPoint.lat, refPoint.lng]);
+  }
+  markerByKey.forEach(m => {
+    const ll = m.getLatLng();
+    if (ll) pts.push([ll.lat, ll.lng]);
+  });
+  if (pts.length === 1) {
+    leafletMap.setView(pts[0], 14);
+  } else if (pts.length > 1) {
+    leafletMap.fitBounds(L.latLngBounds(pts), { padding: [36, 36], maxZoom: 15 });
+  }
+}
+
+function renderMapMarkers(locations, trip, modalApi, { fitBounds = true, onFixPin = null } = {}) {
   const L = window.L;
   if (!leafletMap || !L || !markerLayer || !refLayer) return;
 
@@ -271,10 +839,7 @@ function renderMapMarkers(locations, trip, modalApi, { fitBounds = true } = {}) 
   refLayer.clearLayers();
   markerByKey.clear();
 
-  const boundsPts = [];
-
   if (refPoint && Number.isFinite(refPoint.lat) && Number.isFinite(refPoint.lng)) {
-    boundsPts.push([refPoint.lat, refPoint.lng]);
     L.marker([refPoint.lat, refPoint.lng], {
       icon: makeRefIcon(Boolean(refPoint.isGps)),
       zIndexOffset: 1000
@@ -285,48 +850,11 @@ function renderMapMarkers(locations, trip, modalApi, { fitBounds = true } = {}) 
 
   locations.forEach(loc => {
     if (loc.lat == null || loc.lng == null) return;
-    boundsPts.push([loc.lat, loc.lng]);
-    const mapHref = buildMapUrl(loc.mapLink || loc.title, loc.city);
-    const distText = refPoint && Number.isFinite(loc.distanceKm)
-      ? `<div class="map-popup-dist">📏 ${esc(formatDistance(loc.distanceKm, distanceUnit))} away</div>`
-      : "";
-
-    const popupHtml = `
-      <div class="map-popup">
-        <div class="map-popup-sub">${esc(loc.subtitle || loc.dayLabel)}</div>
-        <div class="map-popup-title">${esc(loc.icon)} ${esc(loc.title)}</div>
-        ${distText}
-        <div class="map-popup-actions">
-          <a class="map-popup-link" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Directions</a>
-          ${loc.kind === "stop" ? `<button type="button" class="map-popup-btn" data-popup-open-stop="${esc(loc.id)}" data-popup-day-id="${esc(loc.dayId)}">Details →</button>` : ""}
-        </div>
-      </div>
-    `;
-
-    const marker = L.marker([loc.lat, loc.lng], {
-      icon: makePinIcon(loc, selectedLocKey === loc.key)
-    })
-      .bindPopup(popupHtml)
-      .addTo(markerLayer);
-
-    marker.on("popupopen", (e) => {
-      const el = e.popup.getElement();
-      if (!el) return;
-      el.querySelector("[data-popup-open-stop]")?.addEventListener("click", (ev) => {
-        const btn = ev.currentTarget;
-        modalApi.openStopDetail?.(trip.id, btn.dataset.popupDayId, btn.dataset.popupStopId || btn.dataset.popupOpenStop);
-      });
-    });
-
-    markerByKey.set(loc.key, marker);
+    addSingleMarker(loc, trip, modalApi, onFixPin);
   });
 
-  if (fitBounds && boundsPts.length > 0) {
-    if (boundsPts.length === 1) {
-      leafletMap.setView(boundsPts[0], 14);
-    } else {
-      leafletMap.fitBounds(L.latLngBounds(boundsPts), { padding: [36, 36], maxZoom: 15 });
-    }
+  if (fitBounds) {
+    fitMapToMarkers();
   }
 }
 
@@ -355,7 +883,6 @@ export function renderLocationsView(container, state, trip, modalApi) {
   const qLower = searchQuery.trim().toLowerCase();
   let filtered = allLocations.filter(loc => {
     if (filterDayId !== "all") {
-      // Keep hotels visible when filtering by day only if hotel matches that day, otherwise match dayId
       if (loc.kind === "stop" && loc.dayId !== filterDayId) return false;
       if (loc.kind === "suggestion") return false;
       if (loc.kind === "hotel") {
@@ -393,7 +920,9 @@ export function renderLocationsView(container, state, trip, modalApi) {
   }
 
   const pinnedCount = filtered.filter(l => l.lat != null && l.lng != null).length;
-  const unpinned = allLocations.filter(l => l.lat == null && l.geocodeQuery);
+  const unpinned = allLocations.filter(l =>
+    l.lat == null && l.geocodeQueries.length > 0 && !sessionFailedKeys.has(l.key)
+  );
   const pinnedChoices = allLocations.filter(l => l.lat != null && l.lng != null);
 
   destroyMap();
@@ -408,12 +937,15 @@ export function renderLocationsView(container, state, trip, modalApi) {
             <p class="small muted">
               ${refPoint
                 ? `Sorted closest to <strong>${esc(refPoint.label)}</strong>`
-                : "See all trip spots on one map or sort by what's closest to you."}
+                : "See all trip spots on one map or tap Fix Pin on any spot to adjust it."}
             </p>
           </div>
           <div class="row" style="gap:6px; flex-wrap:wrap;">
             <button type="button" class="btn ${refPoint?.isGps ? "btn-primary" : "btn-soft"} btn-sm" id="btn-locate-me" ${locatingGps ? "disabled" : ""}>
               ${locatingGps ? "Locating…" : "📍 Near Me"}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-recheck-pins" title="Re-locate auto-placed pins using improved geocoding">
+              🔄 Re-check Pins
             </button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-unit" title="Switch miles / kilometers">
               ${distanceUnit === "mi" ? "mi" : "km"}
@@ -440,8 +972,8 @@ export function renderLocationsView(container, state, trip, modalApi) {
         <div class="locations-map-shell">
           <div id="locations-leaflet-map" class="locations-map-canvas" role="region" aria-label="Trip locations map"></div>
           <div class="locations-map-status" id="locations-map-status">
-            <span>📌 ${pinnedCount}/${filtered.length} pinned</span>
-            ${unpinned.length ? `<span id="geocode-progress" class="muted">• Finding pins…</span>` : ""}
+            <span id="pinned-count-label">📌 ${pinnedCount}/${filtered.length} pinned</span>
+            ${unpinned.length ? `<span id="geocode-progress" class="muted">• Finding ${unpinned.length} pin${unpinned.length === 1 ? "" : "s"}…</span>` : ""}
           </div>
         </div>
 
@@ -513,7 +1045,7 @@ export function renderLocationsView(container, state, trip, modalApi) {
                     <div class="stop-meta-row">
                       <span class="pill ${loc.type === "hotel" ? "pill-accent" : ""}">${esc(loc.subtitle || loc.dayLabel)}</span>
                       ${distLabel ? `<span class="distance-pill">📏 ${esc(distLabel)}</span>` : ""}
-                      ${!hasCoords ? `<span class="small muted">No map pin yet</span>` : ""}
+                      ${!hasCoords ? `<span class="small muted" data-unpinned-badge="${esc(loc.key)}">No map pin yet</span>` : ""}
                     </div>
                     <h4 class="stop-title">${esc(loc.title)}</h4>
                     ${loc.city ? `<p class="small muted">${esc(loc.city)}</p>` : ""}
@@ -521,6 +1053,7 @@ export function renderLocationsView(container, state, trip, modalApi) {
                     <div class="stop-links-row">
                       <a class="link-chip" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Directions</a>
                       ${hasCoords ? `<button type="button" class="link-chip link-chip-btn" data-focus-pin="${esc(loc.key)}">🗺️ Show Pin</button>` : ""}
+                      <button type="button" class="link-chip link-chip-btn" data-fix-pin="${esc(loc.key)}">${hasCoords ? "📌 Fix Pin" : "📌 Set Pin"}</button>
                       ${hasCoords ? `<button type="button" class="link-chip link-chip-btn ${isRef ? "is-active" : ""}" data-set-ref="${esc(loc.key)}">${isRef ? "★ Start Point" : "🧭 Closest to here"}</button>` : ""}
                       ${loc.kind === "stop" ? `<button type="button" class="link-chip link-chip-btn" data-open-loc-stop="${esc(loc.id)}" data-open-loc-day="${esc(loc.dayId)}">Details →</button>` : ""}
                       ${webHref ? `<a class="link-chip" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer">🌐 Site</a>` : ""}
@@ -540,6 +1073,14 @@ export function renderLocationsView(container, state, trip, modalApi) {
     </div>
   `;
 
+  const handleOpenFixPin = (loc) => {
+    openFixPinModal(loc, trip, modalApi, allLocations, () => {
+      if (state.ui.activeTab === "map") {
+        renderLocationsView(container, state, trip, modalApi);
+      }
+    });
+  };
+
   // Initialize Leaflet map if library is available
   const mapEl = container.querySelector("#locations-leaflet-map");
   if (mapEl && window.L) {
@@ -557,7 +1098,7 @@ export function renderLocationsView(container, state, trip, modalApi) {
     markerLayer = L.layerGroup().addTo(leafletMap);
     refLayer = L.layerGroup().addTo(leafletMap);
 
-    renderMapMarkers(filtered, trip, modalApi, { fitBounds: true });
+    renderMapMarkers(filtered, trip, modalApi, { fitBounds: true, onFixPin: handleOpenFixPin });
     setTimeout(() => leafletMap?.invalidateSize(), 80);
   } else if (mapEl) {
     mapEl.innerHTML = `<div class="map-offline-fallback"><p class="small muted">Map tiles unavailable offline — use the list below for one-tap Google Maps directions.</p></div>`;
@@ -586,6 +1127,13 @@ export function renderLocationsView(container, state, trip, modalApi) {
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
     );
+  });
+
+  container.querySelector("#btn-recheck-pins")?.addEventListener("click", () => {
+    clearGeoCaches();
+    resetAutoGeocodedCoords();
+    toast("Re-checking map pins…");
+    // resetAutoGeocodedCoords calls commit() which triggers re-render automatically
   });
 
   container.querySelector("#btn-toggle-unit")?.addEventListener("click", () => {
@@ -653,6 +1201,15 @@ export function renderLocationsView(container, state, trip, modalApi) {
     });
   });
 
+  container.querySelectorAll("[data-fix-pin]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.fixPin;
+      const target = allLocations.find(l => l.key === key);
+      if (target) handleOpenFixPin(target);
+    });
+  });
+
   container.querySelectorAll("[data-set-ref]").forEach(btn => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -673,25 +1230,70 @@ export function renderLocationsView(container, state, trip, modalApi) {
     });
   });
 
-  // Background geocode any unpinned locations (rate-limited for Nominatim)
+  // Background geocode any unpinned locations with city/trip region bias & live marker updates
   if (unpinned.length > 0 && navigator.onLine !== false) {
     const runId = ++geocodeRunId;
     (async () => {
+      // Resolve trip-level region anchor once
+      const regionHint = getTripRegionHint(trip);
+      const tripAnchor = regionHint ? await resolveAnchorCoords(regionHint) : null;
+      if (runId !== geocodeRunId) return;
+
+      // Resolve unique city anchors for the unpinned items
+      const cityAnchors = new Map();
+      const uniqueCities = [...new Set(unpinned.map(l => l.city).filter(Boolean))];
+      for (const c of uniqueCities) {
+        if (runId !== geocodeRunId) return;
+        const query = regionHint && !c.toLowerCase().includes(regionHint.toLowerCase())
+          ? `${c}, ${regionHint}`
+          : c;
+        const anchor = await resolveAnchorCoords(query, tripAnchor);
+        if (anchor) cityAnchors.set(c.toLowerCase(), anchor);
+      }
+
+      const filteredKeySet = new Set(filtered.map(l => l.key));
+      let livePinnedCount = pinnedCount;
       let updatedAny = false;
+
       for (let i = 0; i < unpinned.length; i++) {
         if (runId !== geocodeRunId) return;
         const loc = unpinned[i];
-        const coords = await geocodeNominatim(loc.geocodeQuery);
+        const cityAnchor = loc.city ? cityAnchors.get(loc.city.toLowerCase()) || null : null;
+        const coords = await geocodeLocationSmart(loc, trip, { cityAnchor, tripAnchor });
         if (runId !== geocodeRunId) return;
+
         if (coords) {
-          saveLocationCoords(loc.kind, loc.id, coords.lat, coords.lng, { dayId: loc.dayId, silent: true });
+          saveLocationCoords(loc.kind, loc.id, coords.lat, coords.lng, { dayId: loc.dayId, silent: true, manual: false });
+          loc.lat = coords.lat;
+          loc.lng = coords.lng;
           updatedAny = true;
+
+          // Update map progressively if this item is in the current filtered set
+          if (filteredKeySet.has(loc.key)) {
+            livePinnedCount++;
+            addSingleMarker(loc, trip, modalApi, handleOpenFixPin);
+            const countEl = container.querySelector("#pinned-count-label");
+            if (countEl) countEl.textContent = `📌 ${livePinnedCount}/${filtered.length} pinned`;
+            const badgeEl = container.querySelector(`[data-unpinned-badge="${CSS.escape(loc.key)}"]`);
+            if (badgeEl) badgeEl.remove();
+            fitMapToMarkers();
+          }
+        } else {
+          sessionFailedKeys.add(loc.key);
         }
-        // Polite 1.1s spacing between Nominatim requests
+
+        const prog = container.querySelector("#geocode-progress");
+        const remaining = unpinned.length - i - 1;
+        if (prog && remaining > 0) {
+          prog.textContent = `• Finding ${remaining} pin${remaining === 1 ? "" : "s"}…`;
+        }
+
+        // Gentle pacing to respect public geocoder rate limits
         if (i < unpinned.length - 1) {
-          await new Promise(r => setTimeout(r, 1100));
+          await new Promise(r => setTimeout(r, 450));
         }
       }
+
       if (runId === geocodeRunId && updatedAny && state.ui.activeTab === "map") {
         renderLocationsView(container, state, trip, modalApi);
       } else if (runId === geocodeRunId) {
