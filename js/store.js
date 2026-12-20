@@ -14,6 +14,14 @@ export const PERSON_COLORS = [
   "#4f46e5"  // indigo
 ];
 
+export const TODO_CATEGORIES = [
+  { id: "tickets", label: "Tickets & Bookings", icon: "🎟️" },
+  { id: "packing", label: "Packing List", icon: "🎒" },
+  { id: "documents", label: "Docs & Admin", icon: "📄" },
+  { id: "before", label: "Before Leaving", icon: "🏡" },
+  { id: "general", label: "General", icon: "✅" }
+];
+
 function num(val) {
   const n = Number(val);
   return Number.isFinite(n) && n >= 0 ? n : 0;
@@ -162,6 +170,9 @@ function normalizeTodo(raw = {}) {
     link: str(raw.link),
     peopleIds: strArray(raw.peopleIds),
     notes: str(raw.notes),
+    stopId: str(raw.stopId),
+    dayId: str(raw.dayId),
+    stopTitle: str(raw.stopTitle),
     createdAt: str(raw.createdAt || new Date().toISOString())
   };
 }
@@ -650,9 +661,17 @@ export function updateDay(dayId, patch = {}) {
 export function deleteDay(dayId) {
   const trip = getActiveTrip();
   if (!trip || trip.days.length <= 1) return false;
+  const removedDay = trip.days.find(d => d.id === dayId);
+  const removedStopIds = new Set((removedDay?.stops || []).map(s => s.id));
   trip.days = trip.days.filter(d => d.id !== dayId);
   trip.days.forEach((d, i) => {
     if (/^Day \d+$/.test(d.label)) d.label = `Day ${i + 1}`;
+  });
+  (trip.todos || []).forEach(t => {
+    if (t.dayId === dayId || (t.stopId && removedStopIds.has(t.stopId))) {
+      t.stopId = "";
+      t.dayId = "";
+    }
   });
   if (trip.activeDayId === dayId) trip.activeDayId = trip.days[0].id;
   commit();
@@ -666,6 +685,12 @@ export function saveStop(dayId, stopData) {
   const existing = stopData.id ? day.stops.find(s => s.id === stopData.id) : null;
   if (existing) {
     Object.assign(existing, normalizeStop({ ...existing, ...stopData }));
+    (trip.todos || []).forEach(t => {
+      if (t.stopId === existing.id) {
+        t.stopTitle = existing.title;
+        t.dayId = day.id;
+      }
+    });
     commit();
     return existing;
   }
@@ -675,11 +700,23 @@ export function saveStop(dayId, stopData) {
   return created;
 }
 
-export function deleteStop(dayId, stopId) {
+export function deleteStop(dayId, stopId, { removeLinkedTodos = false } = {}) {
   const trip = getActiveTrip();
   const day = trip?.days.find(d => d.id === dayId);
   if (!day) return;
   day.stops = day.stops.filter(s => s.id !== stopId);
+  if (Array.isArray(trip.todos)) {
+    if (removeLinkedTodos) {
+      trip.todos = trip.todos.filter(t => t.stopId !== stopId);
+    } else {
+      trip.todos.forEach(t => {
+        if (t.stopId === stopId) {
+          t.stopId = "";
+          t.dayId = "";
+        }
+      });
+    }
+  }
   commit();
 }
 
@@ -894,6 +931,87 @@ export const deleteExpense = (id) => removeCollectionItem("expenses", id);
 
 export const saveTodo = (data) => upsertCollectionItem("todos", normalizeTodo, data);
 export const deleteTodo = (id) => removeCollectionItem("todos", id);
+
+export function getTodosForStop(trip, stopId) {
+  if (!trip || !stopId || !Array.isArray(trip.todos)) return [];
+  return trip.todos.filter(t => t.stopId === stopId);
+}
+
+export function findStopById(trip, stopId) {
+  if (!trip || !stopId || !Array.isArray(trip.days)) return null;
+  for (const day of trip.days) {
+    const stop = (day.stops || []).find(s => s.id === stopId);
+    if (stop) return { day, stop };
+  }
+  return null;
+}
+
+export function syncStopTodos(
+  dayId,
+  stopId,
+  todoDrafts = [],
+  { stopTitle = "", defaultLink = "", defaultPeopleIds = [] } = {}
+) {
+  const trip = getActiveTrip();
+  if (!trip || !stopId) return { createdCount: 0, updatedCount: 0, removedCount: 0 };
+  if (!Array.isArray(trip.todos)) trip.todos = [];
+
+  const cleanDrafts = (Array.isArray(todoDrafts) ? todoDrafts : [])
+    .map(d => ({
+      ...d,
+      title: String(d?.title || "").trim()
+    }))
+    .filter(d => d.title);
+
+  const keepIds = new Set(cleanDrafts.map(d => d.id).filter(Boolean));
+  const beforeCount = trip.todos.length;
+  trip.todos = trip.todos.filter(t => t.stopId !== stopId || keepIds.has(t.id));
+  const removedCount = beforeCount - trip.todos.length;
+
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  cleanDrafts.forEach(draft => {
+    const existing = draft.id ? trip.todos.find(t => t.id === draft.id) : null;
+    if (existing) {
+      Object.assign(existing, normalizeTodo({
+        ...existing,
+        title: draft.title,
+        category: draft.category || existing.category || "tickets",
+        priority: draft.priority === "high" ? "high" : "normal",
+        dueDate: draft.dueDate !== undefined ? draft.dueDate : existing.dueDate,
+        notes: draft.notes !== undefined ? draft.notes : existing.notes,
+        link: draft.link !== undefined ? draft.link : (existing.link || defaultLink),
+        done: draft.done !== undefined ? Boolean(draft.done) : existing.done,
+        stopId,
+        dayId: dayId || existing.dayId,
+        stopTitle: stopTitle || existing.stopTitle
+      }));
+      updatedCount++;
+    } else {
+      const created = normalizeTodo({
+        title: draft.title,
+        category: draft.category || "tickets",
+        priority: draft.priority === "high" ? "high" : "normal",
+        dueDate: draft.dueDate || "",
+        notes: draft.notes || "",
+        link: draft.link || defaultLink,
+        peopleIds: Array.isArray(draft.peopleIds) && draft.peopleIds.length ? draft.peopleIds : defaultPeopleIds,
+        done: Boolean(draft.done),
+        stopId,
+        dayId,
+        stopTitle
+      });
+      trip.todos.push(created);
+      createdCount++;
+    }
+  });
+
+  if (createdCount > 0 || updatedCount > 0 || removedCount > 0) {
+    commit();
+  }
+  return { createdCount, updatedCount, removedCount };
+}
 
 export function toggleTodo(todoId) {
   const trip = getActiveTrip();

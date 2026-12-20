@@ -1,19 +1,13 @@
 import {
+  TODO_CATEGORIES,
   clearCompletedTodos,
   deleteTodo,
+  findStopById,
   getPeople,
   saveTodo,
   toggleTodo
 } from "../store.js";
 import { esc, formatShortDate, sanitizeUrl, toast } from "../utils.js";
-
-const TODO_CATEGORIES = [
-  { id: "tickets", label: "Tickets & Bookings", icon: "🎟️" },
-  { id: "packing", label: "Packing List", icon: "🎒" },
-  { id: "documents", label: "Docs & Admin", icon: "📄" },
-  { id: "before", label: "Before Leaving", icon: "🏡" },
-  { id: "general", label: "General", icon: "✅" }
-];
 
 const STARTER_PACKS = [
   {
@@ -87,6 +81,7 @@ export function openTodoModal(trip, todo = null, modalApi) {
   let priority = todo?.priority === "high" ? "high" : "normal";
   const selectedPeopleIds = new Set(todo?.peopleIds || []);
   const people = getPeople();
+  const daysWithStops = (trip?.days || []).filter(d => Array.isArray(d.stops) && d.stops.length > 0);
 
   const sheet = showModal({
     title: isEditing ? "Edit To-Do" : "Add To-Do",
@@ -152,6 +147,22 @@ export function openTodoModal(trip, todo = null, modalApi) {
           <input id="todo-link" class="control" placeholder="https://…" value="${esc(todo?.link || "")}" />
         </div>
 
+        ${daysWithStops.length ? `
+          <div class="field">
+            <label for="todo-stop">Linked Activity (optional)</label>
+            <select id="todo-stop" class="control">
+              <option value="">— Not linked to a specific activity —</option>
+              ${daysWithStops.map(d => `
+                <optgroup label="${esc([d.label, d.title].filter(Boolean).join(" • "))}">
+                  ${d.stops.map(s => `
+                    <option value="${esc(s.id)}" ${todo?.stopId === s.id ? "selected" : ""}>${esc(s.title)}</option>
+                  `).join("")}
+                </optgroup>
+              `).join("")}
+            </select>
+          </div>
+        ` : ""}
+
         <div class="field">
           <label for="todo-notes">Notes (optional)</label>
           <textarea id="todo-notes" class="control" placeholder="Confirmation #, quantity, reminder…">${esc(todo?.notes || "")}</textarea>
@@ -207,6 +218,8 @@ export function openTodoModal(trip, todo = null, modalApi) {
       return;
     }
     const category = sheet.querySelector("#todo-cat").value;
+    const selectedStopId = sheet.querySelector("#todo-stop")?.value || "";
+    const linkedMatch = selectedStopId ? findStopById(trip, selectedStopId) : null;
     quickCategory = category;
     saveTodo({
       id: todo?.id,
@@ -217,6 +230,9 @@ export function openTodoModal(trip, todo = null, modalApi) {
       peopleIds: [...selectedPeopleIds],
       link: sheet.querySelector("#todo-link").value.trim(),
       notes: sheet.querySelector("#todo-notes").value.trim(),
+      stopId: linkedMatch ? linkedMatch.stop.id : "",
+      dayId: linkedMatch ? linkedMatch.day.id : "",
+      stopTitle: linkedMatch ? linkedMatch.stop.title : "",
       done: todo?.done || false
     });
     closeActiveModal();
@@ -285,10 +301,10 @@ export function renderTodoView(container, state, trip, modalApi) {
             <h2 class="section-title">Trip To-Do</h2>
             <p class="small muted">
               ${totalCount === 0
-                ? "Track tickets, packing, documents & pre-trip tasks."
+                ? "Track tickets, packing, docs & activity to-dos (auto-synced from your itinerary)."
                 : remainingCount === 0
                   ? "All caught up — you're ready to go!"
-                  : `${remainingCount} ${remainingCount === 1 ? "task" : "tasks"} remaining`}
+                  : `${remainingCount} ${remainingCount === 1 ? "task" : "tasks"} remaining • Activity to-dos sync here automatically`}
             </p>
           </div>
           <div class="row" style="gap:6px; flex-wrap:wrap;">
@@ -349,6 +365,7 @@ export function renderTodoView(container, state, trip, modalApi) {
             <div class="todo-list">
               ${items.map(item => {
                 const safeLink = sanitizeUrl(item.link);
+                const linkedStop = item.stopId ? findStopById(trip, item.stopId) : null;
                 return `
                   <div class="todo-item ${item.done ? "is-done" : ""} ${item.priority === "high" && !item.done ? "is-high" : ""}">
                     <button
@@ -368,8 +385,17 @@ export function renderTodoView(container, state, trip, modalApi) {
                         ${item.priority === "high" && !item.done ? `<span class="todo-prio-pill">High</span>` : ""}
                       </div>
 
-                      ${(item.dueDate || safeLink || (item.peopleIds && item.peopleIds.length)) ? `
+                      ${(linkedStop || item.dueDate || safeLink) ? `
                         <div class="todo-item-meta">
+                          ${linkedStop ? `
+                            <button
+                              type="button"
+                              class="link-chip todo-activity-chip"
+                              data-open-linked-stop="${esc(linkedStop.stop.id)}"
+                              data-open-linked-day="${esc(linkedStop.day.id)}"
+                              title="Open activity in Itinerary"
+                            >📍 ${esc(linkedStop.day.label)} • ${esc(linkedStop.stop.title)}</button>
+                          ` : ""}
                           ${item.dueDate ? `<span class="small muted">📅 ${esc(formatShortDate(item.dueDate))}</span>` : ""}
                           ${safeLink ? `<a class="link-chip" href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer" style="padding:2px 8px; font-size:11px;">🔗 Link</a>` : ""}
                         </div>
@@ -458,6 +484,17 @@ export function renderTodoView(container, state, trip, modalApi) {
   container.querySelectorAll("[data-toggle-todo]").forEach(btn => {
     btn.addEventListener("click", () => {
       toggleTodo(btn.dataset.toggleTodo);
+    });
+  });
+
+  container.querySelectorAll("[data-open-linked-stop]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const stopId = btn.dataset.openLinkedStop;
+      const dayId = btn.dataset.openLinkedDay;
+      if (stopId && dayId) {
+        modalApi.openStopDetail?.(trip.id, dayId, stopId);
+      }
     });
   });
 

@@ -21,7 +21,7 @@ import { getGeminiKey, setGeminiKey } from "./ai.js";
 import { applyTripTheme } from "./themes.js";
 import { esc, toast } from "./utils.js";
 import { renderTripsView } from "./views/trips.js";
-import { renderItineraryView } from "./views/itinerary.js";
+import { focusStopDetail, renderItineraryView } from "./views/itinerary.js";
 import { renderTodoView } from "./views/todo.js";
 import { renderBudgetView } from "./views/budget.js";
 
@@ -275,7 +275,13 @@ export function openPeopleModal({ onDone = null } = {}) {
   renderPeopleBody();
 }
 
-const modalApi = { showModal, closeActiveModal, openSettingsModal, openPeopleModal };
+const modalApi = {
+  showModal,
+  closeActiveModal,
+  openSettingsModal,
+  openPeopleModal,
+  openStopDetail: focusStopDetail
+};
 
 function renderActiveView(state, trip) {
   const tab = state.ui.activeTab;

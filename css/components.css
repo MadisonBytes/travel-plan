@@ -2003,3 +2003,109 @@ textarea {
   color: var(--danger);
   border-color: transparent;
 }
+
+/* =====================================================================
+   ACTIVITY-LINKED TO-DO ITEMS
+   ===================================================================== */
+.stop-todos-section {
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  gap: 8px;
+}
+
+.stop-todo-draft-row {
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.stop-todo-draft-row.is-done {
+  opacity: 0.7;
+}
+
+.stop-todo-draft-title {
+  padding: 7px 10px;
+  font-size: 14px;
+}
+
+.stop-todo-draft-cat {
+  width: auto;
+  padding: 5px 8px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.stop-todo-draft-add {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+}
+
+.stop-todo-cat-select {
+  width: auto;
+  max-width: 155px;
+  padding: 8px 9px;
+  font-size: 13px;
+}
+
+@media (max-width: 520px) {
+  .stop-todo-draft-add {
+    grid-template-columns: 1fr auto;
+  }
+  .stop-todo-cat-select {
+    grid-column: 1 / -1;
+    max-width: none;
+    width: 100%;
+  }
+}
+
+.stop-todo-preview-row {
+  margin: 6px 0 2px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.stop-todo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.stop-todo-chip.is-done {
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.todo-activity-chip {
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+  transition: opacity 0.14s ease, transform 0.1s ease;
+}
+
+.todo-activity-chip:hover {
+  opacity: 0.88;
+}
+
+.todo-activity-chip:active {
+  transform: scale(0.97);
+}

@@ -1,21 +1,28 @@
 import {
   PERSON_COLORS,
+  TODO_CATEGORIES,
   addDay,
   addStopComment,
   deleteDay,
   deleteFlight,
   deleteStop,
   deleteStopComment,
+  deleteTodo,
   getActiveDay,
   getFlightsForDay,
   getHotelsForDay,
   getPeople,
+  getTodosForStop,
   moveStop,
   savePerson,
   saveStop,
+  saveTodo,
   selectDay,
+  setActiveTab,
+  syncStopTodos,
   toggleStopPerson,
   toggleStopStar,
+  toggleTodo,
   updateDay
 } from "../store.js";
 import { autofillStopWithAI, getGeminiKey } from "../ai.js";
@@ -47,6 +54,16 @@ let showInlineAddPerson = false;
 let inlinePersonColor = PERSON_COLORS[0];
 let newNoteRating = 0;
 let newNoteAuthorId = "";
+let detailTodoCategory = "tickets";
+
+export function focusStopDetail(tripId, dayId, stopId) {
+  activeDetailStop = { tripId, dayId, stopId };
+  showInlineAddPerson = false;
+  newNoteRating = 0;
+  selectDay(dayId);
+  setActiveTab("itinerary");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
 
 function formatCommentDate(iso) {
   if (!iso) return "";
@@ -157,6 +174,18 @@ export function openStopModal(trip, day, stop = null, modalApi) {
   let isStarred = Boolean(stop?.starred);
   const selectedPeopleIds = new Set(stop?.peopleIds || []);
   let preAutofillSnapshot = null;
+  let linkedTodos = stop
+    ? getTodosForStop(trip, stop.id).map(t => ({
+        id: t.id,
+        title: t.title,
+        category: t.category || "tickets",
+        priority: t.priority === "high" ? "high" : "normal",
+        dueDate: t.dueDate || "",
+        notes: t.notes || "",
+        done: Boolean(t.done),
+        fromAI: false
+      }))
+    : [];
 
   const people = getPeople();
   const hasGeminiKey = Boolean(getGeminiKey());
@@ -173,8 +202,8 @@ export function openStopModal(trip, day, stop = null, modalApi) {
             <strong class="small" style="display:block;">✦ Gemini AI Auto-Fill</strong>
             <span id="ai-fill-hint" class="small muted">
               ${hasGeminiKey
-                ? "Type a place name or rough idea below, then let AI fill in the rest."
-                : "Add your Gemini API key in Settings to auto-fill stop details."}
+                ? "Type a place name or rough idea below, then let AI fill details & any needed to-dos."
+                : "Add your Gemini API key in Settings to auto-fill stop details & to-dos."}
             </span>
           </div>
           <div class="row" style="gap:6px; flex-shrink:0;">
@@ -280,6 +309,32 @@ export function openStopModal(trip, day, stop = null, modalApi) {
           <label for="stop-notes">Notes</label>
           <textarea id="stop-notes" class="control" placeholder="Tips, confirmation #, menu items…">${esc(stop?.notes || "")}</textarea>
         </div>
+
+        <!-- Linked To-Do Items (Auto-synced to Trip To-Do List) -->
+        <div class="field stop-todos-section">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <label style="margin:0;">Activity To-Do Items</label>
+            <span class="pill pill-accent" style="font-size:11px; padding:2px 8px;">Auto-added to To-Do list</span>
+          </div>
+          <p class="small muted" style="margin:0;">
+            Any to-dos here are automatically added to your Trip To-Do tab (AI Auto-Fill can suggest them too).
+          </p>
+          <div id="stop-linked-todos-list" class="stack" style="gap:8px; margin-top:4px;"></div>
+          <div class="stop-todo-draft-add">
+            <select id="stop-new-todo-cat" class="control stop-todo-cat-select" aria-label="New to-do category">
+              ${TODO_CATEGORIES.map(c => `
+                <option value="${c.id}">${c.icon} ${c.label}</option>
+              `).join("")}
+            </select>
+            <input
+              id="stop-new-todo-input"
+              class="control"
+              placeholder="e.g. Book timed tickets, Make reservation…"
+              autocomplete="off"
+            />
+            <button type="button" class="btn btn-soft btn-sm" id="btn-add-stop-todo-draft">+ Add</button>
+          </div>
+        </div>
       </form>
     `,
     footerHtml: `
@@ -298,6 +353,117 @@ export function openStopModal(trip, day, stop = null, modalApi) {
   const notesEl = sheet.querySelector("#stop-notes");
   const imgInput = sheet.querySelector("#stop-img-url");
   const undoBtn = sheet.querySelector("#btn-undo-ai");
+  const todosListEl = sheet.querySelector("#stop-linked-todos-list");
+  const newTodoInputEl = sheet.querySelector("#stop-new-todo-input");
+  const newTodoCatEl = sheet.querySelector("#stop-new-todo-cat");
+
+  const renderLinkedTodoDrafts = () => {
+    if (!todosListEl) return;
+    if (!linkedTodos.length) {
+      todosListEl.innerHTML = "";
+      return;
+    }
+    todosListEl.innerHTML = linkedTodos.map((td, idx) => `
+      <div class="stop-todo-draft-row ${td.done ? "is-done" : ""}" data-draft-idx="${idx}">
+        <div class="row" style="gap:6px; align-items:center;">
+          <input
+            type="text"
+            class="control stop-todo-draft-title"
+            data-draft-title="${idx}"
+            value="${esc(td.title)}"
+            placeholder="To-do title…"
+          />
+          <button
+            type="button"
+            class="btn btn-sm ${td.priority === "high" ? "btn-star-active" : "btn-ghost"}"
+            data-draft-prio="${idx}"
+            title="${td.priority === "high" ? "High priority (click to make normal)" : "Normal priority (click to mark high)"}"
+          >⚡</button>
+          <button
+            type="button"
+            class="btn btn-danger btn-sm"
+            data-draft-remove="${idx}"
+            title="Remove to-do"
+            aria-label="Remove to-do"
+          >✕</button>
+        </div>
+        <div class="row-between" style="gap:6px; flex-wrap:wrap; margin-top:6px;">
+          <div class="row" style="gap:6px; flex-wrap:wrap;">
+            <select class="control stop-todo-draft-cat" data-draft-cat="${idx}" aria-label="Category">
+              ${TODO_CATEGORIES.map(c => `
+                <option value="${c.id}" ${td.category === c.id ? "selected" : ""}>${c.icon} ${c.label}</option>
+              `).join("")}
+            </select>
+            ${td.fromAI ? `<span class="pill pill-accent" style="font-size:10.5px; padding:2px 7px;">✦ AI</span>` : ""}
+            ${td.done ? `<span class="pill" style="font-size:10.5px; padding:2px 7px;">✓ Done</span>` : ""}
+          </div>
+          ${td.notes ? `<span class="small muted" style="flex:1; min-width:140px;">${esc(td.notes)}</span>` : ""}
+        </div>
+      </div>
+    `).join("");
+
+    todosListEl.querySelectorAll("[data-draft-title]").forEach(inp => {
+      inp.addEventListener("input", () => {
+        const i = Number(inp.dataset.draftTitle);
+        if (linkedTodos[i]) linkedTodos[i].title = inp.value;
+      });
+    });
+
+    todosListEl.querySelectorAll("[data-draft-cat]").forEach(sel => {
+      sel.addEventListener("change", () => {
+        const i = Number(sel.dataset.draftCat);
+        if (linkedTodos[i]) linkedTodos[i].category = sel.value;
+      });
+    });
+
+    todosListEl.querySelectorAll("[data-draft-prio]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.draftPrio);
+        if (!linkedTodos[i]) return;
+        linkedTodos[i].priority = linkedTodos[i].priority === "high" ? "normal" : "high";
+        renderLinkedTodoDrafts();
+      });
+    });
+
+    todosListEl.querySelectorAll("[data-draft-remove]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.draftRemove);
+        linkedTodos.splice(i, 1);
+        renderLinkedTodoDrafts();
+      });
+    });
+  };
+
+  const appendDraftFromInput = () => {
+    const val = (newTodoInputEl?.value || "").trim();
+    if (!val) return false;
+    linkedTodos.push({
+      id: "",
+      title: val,
+      category: newTodoCatEl?.value || "tickets",
+      priority: "normal",
+      dueDate: "",
+      notes: "",
+      done: false,
+      fromAI: false
+    });
+    if (newTodoInputEl) newTodoInputEl.value = "";
+    renderLinkedTodoDrafts();
+    return true;
+  };
+
+  sheet.querySelector("#btn-add-stop-todo-draft")?.addEventListener("click", () => {
+    if (!appendDraftFromInput()) newTodoInputEl?.focus();
+  });
+
+  newTodoInputEl?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      appendDraftFromInput();
+    }
+  });
+
+  renderLinkedTodoDrafts();
 
   imgInput.addEventListener("input", () => { imageUrl = imgInput.value.trim(); });
 
@@ -341,7 +507,8 @@ export function openStopModal(trip, day, stop = null, modalApi) {
     mapLink: mapEl.value.trim(),
     website: webEl.value.trim(),
     image: imgInput.value.trim(),
-    notes: notesEl.value.trim()
+    notes: notesEl.value.trim(),
+    linkedTodos: linkedTodos.map(t => ({ ...t }))
   });
 
   const applySnapshot = (snap) => {
@@ -356,6 +523,10 @@ export function openStopModal(trip, day, stop = null, modalApi) {
     imgInput.value = imageUrl;
     gqf.updatePreview(imageUrl);
     notesEl.value = snap.notes ?? "";
+    if (Array.isArray(snap.linkedTodos)) {
+      linkedTodos = snap.linkedTodos.map(t => ({ ...t }));
+      renderLinkedTodoDrafts();
+    }
   };
 
   sheet.querySelector("#btn-ai-autofill")?.addEventListener("click", async () => {
@@ -398,6 +569,27 @@ export function openStopModal(trip, day, stop = null, modalApi) {
       }
 
       const f = res.filled;
+      const existingTitles = new Set(linkedTodos.map(t => t.title.trim().toLowerCase()));
+      const aiTodosAdded = [];
+      if (Array.isArray(f.todos)) {
+        f.todos.forEach(td => {
+          const cleanTitle = String(td?.title || "").trim();
+          if (cleanTitle && !existingTitles.has(cleanTitle.toLowerCase())) {
+            existingTitles.add(cleanTitle.toLowerCase());
+            aiTodosAdded.push({
+              id: "",
+              title: cleanTitle,
+              category: td.category || "tickets",
+              priority: td.priority === "high" ? "high" : "normal",
+              dueDate: "",
+              notes: td.notes || "",
+              done: false,
+              fromAI: true
+            });
+          }
+        });
+      }
+
       applySnapshot({
         title: snap.title || f.title,
         category: snap.category || f.category,
@@ -407,10 +599,17 @@ export function openStopModal(trip, day, stop = null, modalApi) {
         mapLink: snap.mapLink || f.mapLink,
         website: snap.website || f.website,
         image: snap.image || f.image,
-        notes: snap.notes || f.notes
+        notes: snap.notes || f.notes,
+        linkedTodos: [...linkedTodos, ...aiTodosAdded]
       });
       undoBtn?.classList.remove("hidden");
-      toast(f.image && !snap.image ? "Filled with Gemini AI + photo" : "Filled with Gemini AI");
+
+      const extras = [];
+      if (f.image && !snap.image) extras.push("photo");
+      if (aiTodosAdded.length > 0) {
+        extras.push(`${aiTodosAdded.length} ${aiTodosAdded.length === 1 ? "to-do" : "to-dos"}`);
+      }
+      toast(extras.length ? `Filled with Gemini AI + ${extras.join(" & ")}` : "Filled with Gemini AI");
     } catch (err) {
       toast(`AI error: ${err?.message || "Connection failed"}`, true);
     } finally {
@@ -460,7 +659,10 @@ export function openStopModal(trip, day, stop = null, modalApi) {
       toast("Please enter a stop name", true);
       return;
     }
-    saveStop(day.id, {
+    // Include any un-clicked draft typed in the quick-add input
+    appendDraftFromInput();
+
+    const saved = saveStop(day.id, {
       id: stop?.id,
       title,
       category: catEl.value,
@@ -475,8 +677,24 @@ export function openStopModal(trip, day, stop = null, modalApi) {
       image: imageUrl,
       notes: notesEl.value.trim()
     });
+
+    let createdTodoCount = 0;
+    if (saved) {
+      const syncRes = syncStopTodos(day.id, saved.id, linkedTodos, {
+        stopTitle: saved.title,
+        defaultLink: saved.website,
+        defaultPeopleIds: saved.peopleIds
+      });
+      createdTodoCount = syncRes.createdCount;
+    }
+
     closeActiveModal();
-    toast(isEditing ? "Stop updated" : "Stop added");
+    if (createdTodoCount > 0) {
+      const todoWord = createdTodoCount === 1 ? "to-do" : "to-dos";
+      toast(`${isEditing ? "Stop updated" : "Stop added"} + ${createdTodoCount} ${todoWord} added to To-Do list`);
+    } else {
+      toast(isEditing ? "Stop updated" : "Stop added");
+    }
   });
 }
 
@@ -584,6 +802,8 @@ function renderTimelineStops(trip, day, stops, isEdit) {
         const webHref = sanitizeUrl(s.website);
         const origIdx = day.stops.findIndex(x => x.id === s.id);
         const noteCount = Array.isArray(s.comments) ? s.comments.length : 0;
+        const stopTodos = getTodosForStop(trip, s.id);
+        const pendingTodos = stopTodos.filter(t => !t.done);
         return `
           <div class="timeline-item">
             <div class="timeline-rail">
@@ -626,6 +846,17 @@ function renderTimelineStops(trip, day, stops, isEdit) {
                   <h4 class="stop-title">${esc(s.title)}</h4>
                   ${renderPeopleBadgesHtml(s.peopleIds)}
                   ${s.notes ? `<p class="stop-notes">${esc(s.notes)}</p>` : ""}
+                  ${stopTodos.length > 0 ? `
+                    <div class="stop-todo-preview-row">
+                      <span class="stop-todo-chip ${pendingTodos.length === 0 ? "is-done" : ""}">
+                        ${pendingTodos.length === 0
+                          ? `✅ ${stopTodos.length} ${stopTodos.length === 1 ? "To-Do" : "To-Dos"} done`
+                          : pendingTodos.length === 1
+                            ? `☑ To-Do: ${esc(pendingTodos[0].title)}`
+                            : `☑ ${pendingTodos.length} To-Dos: ${esc(pendingTodos[0].title)} +${pendingTodos.length - 1}`}
+                      </span>
+                    </div>
+                  ` : ""}
                   <div class="stop-links-row">
                     <a class="link-chip" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Maps</a>
                     ${webHref ? `<a class="link-chip" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer">🌐 Website</a>` : ""}
@@ -661,6 +892,8 @@ function renderStopDetailPage(container, state, trip, day, stop, modalApi) {
   const people = getPeople();
   const assignedIds = new Set(stop.peopleIds || []);
   const comments = Array.isArray(stop.comments) ? stop.comments : [];
+  const stopTodos = getTodosForStop(trip, stop.id);
+  const stopTodosDone = stopTodos.filter(t => t.done).length;
 
   if (newNoteAuthorId && !people.some(p => p.id === newNoteAuthorId)) {
     newNoteAuthorId = "";
@@ -734,6 +967,71 @@ function renderStopDetailPage(container, state, trip, day, stop, modalApi) {
             <p class="stop-detail-overview-text">${esc(stop.notes)}</p>
           </div>
         ` : ""}
+      </section>
+
+      <!-- Linked To-Do Items Section (Synced with Trip To-Do list) -->
+      <section class="card stack" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <h3 class="stop-detail-section-title">
+              To-Do Items
+              ${stopTodos.length ? `<span class="pill ${stopTodosDone === stopTodos.length ? "pill-accent" : ""}" style="margin-left:6px;">${stopTodosDone}/${stopTodos.length}</span>` : ""}
+            </h3>
+            <p class="small muted">Automatically synced with your Trip To-Do list.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-detail-open-todo-tab">
+            Open To-Do Tab &rarr;
+          </button>
+        </div>
+
+        ${stopTodos.length ? `
+          <div class="todo-list">
+            ${stopTodos.map(td => {
+              const catMeta = TODO_CATEGORIES.find(c => c.id === td.category) || TODO_CATEGORIES[0];
+              return `
+                <div class="todo-item ${td.done ? "is-done" : ""} ${td.priority === "high" && !td.done ? "is-high" : ""}">
+                  <button
+                    type="button"
+                    class="todo-checkbox ${td.done ? "checked" : ""}"
+                    data-detail-toggle-todo="${esc(td.id)}"
+                    role="checkbox"
+                    aria-checked="${td.done ? "true" : "false"}"
+                    aria-label="Mark ${esc(td.title)} as ${td.done ? "incomplete" : "complete"}"
+                  >${td.done ? "✓" : ""}</button>
+                  <div class="todo-item-body" style="cursor:default;">
+                    <div class="todo-item-title-row">
+                      <span class="todo-item-title">${esc(td.title)}</span>
+                      ${td.priority === "high" && !td.done ? `<span class="todo-prio-pill">High</span>` : ""}
+                      <span class="pill" style="font-size:10.5px; padding:1px 7px;">${catMeta.icon} ${esc(catMeta.label)}</span>
+                    </div>
+                    ${td.dueDate ? `<span class="small muted">📅 ${esc(formatShortDate(td.dueDate))}</span>` : ""}
+                    ${td.notes ? `<p class="small muted todo-item-notes">${esc(td.notes)}</p>` : ""}
+                  </div>
+                  <div class="todo-item-actions">
+                    <button type="button" class="todo-action-btn danger" data-detail-delete-todo="${esc(td.id)}" title="Delete task" aria-label="Delete task">✕</button>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        ` : `
+          <p class="small muted">No to-dos for this activity yet. Add one below and it will also appear in your Trip To-Do list.</p>
+        `}
+
+        <form id="detail-add-todo-form" class="stop-todo-draft-add">
+          <select id="detail-todo-cat" class="control stop-todo-cat-select" aria-label="Task category">
+            ${TODO_CATEGORIES.map(c => `
+              <option value="${c.id}" ${detailTodoCategory === c.id ? "selected" : ""}>${c.icon} ${c.label}</option>
+            `).join("")}
+          </select>
+          <input
+            id="detail-todo-input"
+            class="control"
+            placeholder="Add a to-do (e.g. Book tickets, Reserve table…)"
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-soft btn-sm">+ Add</button>
+        </form>
       </section>
 
       <!-- Travelers / People Section (works in BOTH Preview and Edit mode) -->
@@ -912,11 +1210,61 @@ function renderStopDetailPage(container, state, trip, day, stop, modalApi) {
   });
 
   container.querySelector("#btn-detail-delete")?.addEventListener("click", () => {
-    if (confirm(`Remove "${stop.title}"?`)) {
+    const linked = getTodosForStop(trip, stop.id);
+    const msg = linked.length
+      ? `Remove "${stop.title}"? Its ${linked.length} linked ${linked.length === 1 ? "to-do" : "to-dos"} will remain in your To-Do list.`
+      : `Remove "${stop.title}"?`;
+    if (confirm(msg)) {
       activeDetailStop = null;
       deleteStop(day.id, stop.id);
       toast("Stop removed");
     }
+  });
+
+  container.querySelector("#btn-detail-open-todo-tab")?.addEventListener("click", () => {
+    setActiveTab("todo");
+  });
+
+  container.querySelectorAll("[data-detail-toggle-todo]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      toggleTodo(btn.dataset.detailToggleTodo);
+    });
+  });
+
+  container.querySelectorAll("[data-detail-delete-todo]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const target = stopTodos.find(t => t.id === btn.dataset.detailDeleteTodo);
+      if (target && confirm(`Delete "${target.title}"?`)) {
+        deleteTodo(target.id);
+        toast("Task deleted");
+      }
+    });
+  });
+
+  container.querySelector("#detail-todo-cat")?.addEventListener("change", (e) => {
+    detailTodoCategory = e.target.value;
+  });
+
+  container.querySelector("#detail-add-todo-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = container.querySelector("#detail-todo-input");
+    const cat = container.querySelector("#detail-todo-cat")?.value || detailTodoCategory;
+    const title = (inp?.value || "").trim();
+    if (!title) {
+      inp?.focus();
+      return;
+    }
+    detailTodoCategory = cat;
+    saveTodo({
+      title,
+      category: cat,
+      stopId: stop.id,
+      dayId: day.id,
+      stopTitle: stop.title,
+      link: stop.website || "",
+      peopleIds: Array.isArray(stop.peopleIds) ? [...stop.peopleIds] : []
+    });
+    toast("Added to activity & To-Do list");
   });
 
   container.querySelectorAll("[data-detail-toggle-person]").forEach(btn => {
@@ -1150,7 +1498,12 @@ export function renderItineraryView(container, state, trip, modalApi) {
   container.querySelectorAll("[data-delete-stop]").forEach(btn => {
     btn.addEventListener("click", () => {
       const target = day.stops.find(s => s.id === btn.dataset.deleteStop);
-      if (target && confirm(`Remove "${target.title}"?`)) {
+      if (!target) return;
+      const linked = getTodosForStop(trip, target.id);
+      const msg = linked.length
+        ? `Remove "${target.title}"? Its ${linked.length} linked ${linked.length === 1 ? "to-do" : "to-dos"} will remain in your To-Do list.`
+        : `Remove "${target.title}"?`;
+      if (confirm(msg)) {
         deleteStop(day.id, target.id);
         toast("Stop removed");
       }

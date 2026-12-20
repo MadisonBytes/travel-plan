@@ -11,6 +11,14 @@ const VALID_STOP_CATEGORIES = [
   "hotel"
 ];
 
+const VALID_TODO_CATEGORIES = [
+  "tickets",
+  "packing",
+  "documents",
+  "before",
+  "general"
+];
+
 export function getGeminiKey() {
   try {
     return (localStorage.getItem(GEMINI_KEY_STORAGE) || "").trim();
@@ -235,7 +243,8 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     "6. Only set `website` to a real official https:// URL if you are confident it exists; otherwise return \"\".",
     "7. Write helpful, concise `notes` (1-2 short sentences: practical tip, booking advice, or what to try/see).",
     "8. For finding a real photo of this place: set `wikipediaTitle` to the exact English Wikipedia article title if one exists for this landmark/place/dish (otherwise \"\"), and set `imageSearchQuery` to a clean 2-5 word search query for a photo of this place (e.g. 'Itsukushima Shrine Miyajima' or 'Hiroshima okonomiyaki').",
-    "9. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"time\": string, \"duration\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"wikipediaTitle\": string, \"imageSearchQuery\": string }.",
+    `9. Check if this activity genuinely requires any pre-trip or advance TO-DO items (e.g. advance/timed-entry tickets, restaurant reservations, permits, ferry/train bookings, special packing gear, or anything the user explicitly mentioned as a TODO/reminder in their input or notes). Return \`todos\` as an array of 0 to 2 concise objects: { "title": string, "category": one of ${VALID_TODO_CATEGORIES.join("|")}, "priority": "high" | "normal", "notes": string }. Return [] if no special preparation is needed (e.g. casual walk-in spots or free parks).`,
+    "10. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"time\": string, \"duration\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"wikipediaTitle\": string, \"imageSearchQuery\": string, \"todos\": array }.",
     "",
     "Trip & Day Context:",
     JSON.stringify({
@@ -277,6 +286,27 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
   }
 
   const rawCategory = String(raw.category || "").trim().toLowerCase();
+  const rawTodos = Array.isArray(raw.todos) ? raw.todos : [];
+  const todos = rawTodos
+    .slice(0, 3)
+    .map(item => {
+      if (typeof item === "string") {
+        const title = item.trim();
+        return title ? { title, category: "tickets", priority: "normal", notes: "" } : null;
+      }
+      if (!item || typeof item !== "object") return null;
+      const title = String(item.title || "").trim();
+      if (!title) return null;
+      const cat = String(item.category || "").trim().toLowerCase();
+      return {
+        title,
+        category: VALID_TODO_CATEGORIES.includes(cat) ? cat : "tickets",
+        priority: item.priority === "high" ? "high" : "normal",
+        notes: String(item.notes || "").trim()
+      };
+    })
+    .filter(Boolean);
+
   const filled = {
     title: resolvedTitle,
     category: VALID_STOP_CATEGORIES.includes(rawCategory) ? rawCategory : "",
@@ -286,7 +316,8 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     mapLink: String(raw.mapLink || "").trim(),
     website: sanitizeUrl(raw.website || ""),
     image: resolvedImage,
-    notes: String(raw.notes || "").trim()
+    notes: String(raw.notes || "").trim(),
+    todos
   };
 
   return { ok: true, filled };
