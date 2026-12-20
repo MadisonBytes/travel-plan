@@ -36,6 +36,113 @@ export function buildMapUrl(input, cityName = "") {
 }
 
 /**
+ * Builds a Google Maps multi-stop URL showing up to `maxStops` locations together.
+ * Uses place names + city when available (or lat,lng fallback) so Google Maps renders real place labels.
+ */
+export function buildGoogleMapsMultiStopUrl(locations = [], { startCoords = null, maxStops = 10 } = {}) {
+  const waypoints = [];
+  if (startCoords && Number.isFinite(startCoords.lat) && Number.isFinite(startCoords.lng)) {
+    waypoints.push(`${startCoords.lat.toFixed(6)},${startCoords.lng.toFixed(6)}`);
+  }
+
+  for (const loc of locations) {
+    if (waypoints.length >= maxStops) break;
+    const fromLink = extractQueryFromMapLink(loc.mapLink);
+    let label = "";
+    if (fromLink) {
+      label = loc.city && !fromLink.toLowerCase().includes(loc.city.toLowerCase())
+        ? `${fromLink}, ${loc.city}`
+        : fromLink;
+    } else if (loc.title) {
+      label = loc.city && !loc.title.toLowerCase().includes(loc.city.toLowerCase())
+        ? `${loc.title}, ${loc.city}`
+        : loc.title;
+    } else if (loc.lat != null && loc.lng != null) {
+      label = `${Number(loc.lat).toFixed(6)},${Number(loc.lng).toFixed(6)}`;
+    }
+    if (!label) continue;
+    // Avoid slash breaking the /maps/dir/ path segments
+    const safeSegment = label.replace(/\//g, " ").replace(/\s+/g, " ").trim();
+    if (safeSegment && !waypoints.includes(safeSegment)) {
+      waypoints.push(safeSegment);
+    }
+  }
+
+  if (!waypoints.length) return "https://www.google.com/maps";
+  if (waypoints.length === 1) {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(waypoints[0])}`;
+  }
+  return `https://www.google.com/maps/dir/${waypoints.map(w => encodeURIComponent(w)).join("/")}`;
+}
+
+/**
+ * Generates a Google My Maps-compatible KML document containing all pinned trip locations
+ * grouped into Hotels, Timed Stops, and Suggested Ideas.
+ */
+export function buildTripKml(trip, locations = []) {
+  const xmlEsc = (s) => String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+
+  const pinned = locations.filter(l => l.lat != null && l.lng != null);
+  const groups = [
+    { name: "Hotels", style: "#pin-hotel", items: pinned.filter(l => l.type === "hotel") },
+    { name: "Timed Stops", style: "#pin-timed", items: pinned.filter(l => l.type === "timed") },
+    { name: "Suggested Ideas", style: "#pin-idea", items: pinned.filter(l => l.type === "idea") }
+  ].filter(g => g.items.length > 0);
+
+  const foldersXml = groups.map(g => `
+    <Folder>
+      <name>${xmlEsc(g.name)}</name>
+      ${g.items.map(loc => {
+        const descParts = [
+          loc.subtitle || loc.dayLabel,
+          loc.city ? `City: ${loc.city}` : "",
+          loc.notes || "",
+          loc.website ? `Website: ${loc.website}` : ""
+        ].filter(Boolean);
+        return `
+      <Placemark>
+        <name>${xmlEsc(loc.title)}</name>
+        <description>${xmlEsc(descParts.join("\n"))}</description>
+        <styleUrl>${g.style}</styleUrl>
+        <Point>
+          <coordinates>${Number(loc.lng).toFixed(6)},${Number(loc.lat).toFixed(6)},0</coordinates>
+        </Point>
+      </Placemark>`;
+      }).join("")}
+    </Folder>`).join("");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>${xmlEsc(trip?.title || "Trip Map")}</name>
+    <Style id="pin-hotel">
+      <IconStyle>
+        <color>ff993366</color>
+        <Icon><href>http://maps.google.com/mapfiles/kml/paddle/purple-stars.png</href></Icon>
+      </IconStyle>
+    </Style>
+    <Style id="pin-timed">
+      <IconStyle>
+        <color>ff3344dd</color>
+        <Icon><href>http://maps.google.com/mapfiles/kml/paddle/red-circle.png</href></Icon>
+      </IconStyle>
+    </Style>
+    <Style id="pin-idea">
+      <IconStyle>
+        <color>ff00aaff</color>
+        <Icon><href>http://maps.google.com/mapfiles/kml/paddle/ylw-circle.png</href></Icon>
+      </IconStyle>
+    </Style>${foldersXml}
+  </Document>
+</kml>`;
+}
+
+/**
  * Parse a human-friendly time string (e.g. "9:00 AM", "14:30", "2 PM", "12:15pm")
  * into minutes since midnight (0..1439). Returns null if unparseable or empty.
  */

@@ -254,9 +254,10 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     "6. Set `mapLink` to the user's URL if they gave one, otherwise a clean, specific place name + street/neighborhood + city + country string suitable for geocoding and Google Maps search.",
     "7. Only set `website` to a real official https:// URL if you are confident it exists; otherwise return \"\".",
     "8. Write helpful, concise `notes` (1-2 short sentences: practical tip, booking advice, or what to try/see).",
-    "9. For finding a real photo of this place: set `wikipediaTitle` to the exact English Wikipedia article title if one exists for this landmark/place/dish (otherwise \"\"), and set `imageSearchQuery` to a clean 2-5 word search query for a photo of this place (e.g. 'Itsukushima Shrine Miyajima' or 'Hiroshima okonomiyaki').",
-    `10. Check if this activity genuinely requires any pre-trip or advance TO-DO items (e.g. advance/timed-entry tickets, restaurant reservations, permits, ferry/train bookings, special packing gear, or anything the user explicitly mentioned as a TODO/reminder in their input or notes). Return \`todos\` as an array of 0 to 2 concise objects: { "title": string, "category": one of ${VALID_TODO_CATEGORIES.join("|")}, "priority": "high" | "normal", "notes": string }. Return [] if no special preparation is needed (e.g. casual walk-in spots or free parks).`,
-    "11. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"duration\": string, \"hours\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"wikipediaTitle\": string, \"imageSearchQuery\": string, \"todos\": array }.",
+    "9. Set `lat` and `lng` to the exact WGS84 decimal latitude and longitude coordinates of this specific place (5+ decimal places, e.g. 34.39550, 132.45360) if you are confident of its real-world location; otherwise return null for both.",
+    "10. For finding a real photo of this place: set `wikipediaTitle` to the exact English Wikipedia article title if one exists for this landmark/place/dish (otherwise \"\"), and set `imageSearchQuery` to a clean 2-5 word search query for a photo of this place (e.g. 'Itsukushima Shrine Miyajima' or 'Hiroshima okonomiyaki').",
+    `11. Check if this activity genuinely requires any pre-trip or advance TO-DO items (e.g. advance/timed-entry tickets, restaurant reservations, permits, ferry/train bookings, special packing gear, or anything the user explicitly mentioned as a TODO/reminder in their input or notes). Return \`todos\` as an array of 0 to 2 concise objects: { "title": string, "category": one of ${VALID_TODO_CATEGORIES.join("|")}, "priority": "high" | "normal", "notes": string }. Return [] if no special preparation is needed (e.g. casual walk-in spots or free parks).`,
+    "12. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"duration\": string, \"hours\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"lat\": number|null, \"lng\": number|null, \"notes\": string, \"wikipediaTitle\": string, \"imageSearchQuery\": string, \"todos\": array }.",
     "",
     "Trip & Day Context:",
     JSON.stringify({
@@ -320,6 +321,15 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     })
     .filter(Boolean);
 
+  const rawLat = raw.lat === "" || raw.lat == null ? null : Number(raw.lat);
+  const rawLng = raw.lng === "" || raw.lng == null ? null : Number(raw.lng);
+  const validCoords =
+    rawLat != null && rawLng != null &&
+    Number.isFinite(rawLat) && Number.isFinite(rawLng) &&
+    rawLat >= -90 && rawLat <= 90 &&
+    rawLng >= -180 && rawLng <= 180 &&
+    !(rawLat === 0 && rawLng === 0);
+
   const filled = {
     title: resolvedTitle,
     category: VALID_STOP_CATEGORIES.includes(rawCategory) ? rawCategory : "",
@@ -329,12 +339,87 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     cost: Number.isFinite(costNum) && costNum >= 0 ? Math.round(costNum * 100) / 100 : 0,
     mapLink: String(raw.mapLink || "").trim(),
     website: sanitizeUrl(raw.website || ""),
-    lat: null,
-    lng: null,
+    lat: validCoords ? rawLat : null,
+    lng: validCoords ? rawLng : null,
     image: resolvedImage,
     notes: String(raw.notes || "").trim(),
     todos
   };
 
   return { ok: true, filled };
+}
+
+/**
+ * Batch-geocodes a list of trip locations using Gemini so map pins are accurate
+ * even for restaurants, small shops, and non-English place names.
+ */
+export async function geocodeLocationsWithAI(locations = [], context = {}) {
+  const apiKey = getGeminiKey();
+  if (!apiKey) {
+    return { ok: false, missingKey: true, error: "Add your Gemini API key in Settings first." };
+  }
+  if (!Array.isArray(locations) || !locations.length) {
+    return { ok: true, coordsByKey: {} };
+  }
+
+  const coordsByKey = {};
+  const chunkSize = 25;
+
+  for (let start = 0; start < locations.length; start += chunkSize) {
+    const chunk = locations.slice(start, start + chunkSize);
+    const items = chunk.map(loc => ({
+      key: loc.key,
+      title: loc.title || "",
+      city: loc.city || "",
+      mapLink: loc.mapLink && !/^https?:\/\//i.test(loc.mapLink) ? loc.mapLink : "",
+      kind: loc.kind || "stop"
+    }));
+
+    const prompt = [
+      "You are a precise geographic geocoding assistant for a travel planner.",
+      "For each place in `places`, return its accurate real-world WGS84 decimal latitude and longitude (5+ decimal places).",
+      "Rules:",
+      "1. Use the place's `title`, `city`, `mapLink`, and the trip's `tripTitle`/`destination` to disambiguate the exact spot.",
+      "2. Only return coordinates when you are confident of the specific place's location. If a place is completely vague (e.g. 'Local Ice Cream' with no real business name) or unknown, return null for that key rather than guessing a random spot.",
+      "3. Return ONLY valid JSON with shape: { \"results\": { \"<key>\": { \"lat\": number, \"lng\": number } | null } }.",
+      "",
+      "Trip Context:",
+      JSON.stringify({
+        tripTitle: context.tripTitle || "",
+        destination: context.destination || ""
+      }),
+      "",
+      "Places:",
+      JSON.stringify(items)
+    ].join("\n");
+
+    let result = await requestGeminiModel("gemini-3.5-flash-lite", apiKey, prompt);
+    if (!result.ok && result.status === 404) {
+      result = await requestGeminiModel("gemini-2.5-flash", apiKey, prompt);
+    }
+    if (!result.ok) {
+      return { ok: false, error: result.error, coordsByKey };
+    }
+
+    const rawResults = result.data?.results && typeof result.data.results === "object"
+      ? result.data.results
+      : result.data;
+
+    for (const loc of chunk) {
+      const entry = rawResults?.[loc.key];
+      if (!entry || typeof entry !== "object") continue;
+      const lat = Number(entry.lat);
+      const lng = Number(entry.lng);
+      if (
+        Number.isFinite(lat) && Number.isFinite(lng) &&
+        lat >= -90 && lat <= 90 &&
+        lng >= -180 && lng <= 180 &&
+        !(lat === 0 && lng === 0)
+      ) {
+        coordsByKey[loc.key] = { lat, lng };
+      }
+    }
+  }
+
+  return { ok: true, coordsByKey };
 }

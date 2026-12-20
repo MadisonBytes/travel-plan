@@ -1,6 +1,9 @@
 import { resetAutoGeocodedCoords, saveLocationCoords } from "../store.js";
+import { geocodeLocationsWithAI, getGeminiKey } from "../ai.js";
 import {
+  buildGoogleMapsMultiStopUrl,
   buildMapUrl,
+  buildTripKml,
   esc,
   extractCoordsFromMapLink,
   extractQueryFromMapLink,
@@ -32,7 +35,15 @@ let distanceUnit = ""; // "mi" | "km" (initialized from trip currency)
 let userCoords = null; // { lat, lng } | null
 let refPoint = null; // { lat, lng, label, isGps } | null
 let locatingGps = false;
+let aiLocatingPins = false;
 let selectedLocKey = "";
+
+const TILE_LAYER_URL = "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+const TILE_LAYER_OPTS = {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  subdomains: "abcd",
+  maxZoom: 20
+};
 
 // Session-only failure set (never persisted so retries always work on reload or Re-check)
 const sessionFailedKeys = new Set();
@@ -628,10 +639,7 @@ function openFixPinModal(loc, trip, modalApi, allLocations, onSaved) {
       [defaultCenter.lat, defaultCenter.lng],
       pickedLat != null ? 15 : 11
     );
-    window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap",
-      maxZoom: 19
-    }).addTo(pickerMap);
+    window.L.tileLayer(TILE_LAYER_URL, TILE_LAYER_OPTS).addTo(pickerMap);
 
     if (pickedLat != null && pickedLng != null) {
       setPicked(pickedLat, pickedLng, { pan: false });
@@ -944,8 +952,17 @@ export function renderLocationsView(container, state, trip, modalApi) {
             <button type="button" class="btn ${refPoint?.isGps ? "btn-primary" : "btn-soft"} btn-sm" id="btn-locate-me" ${locatingGps ? "disabled" : ""}>
               ${locatingGps ? "Locating…" : "📍 Near Me"}
             </button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-recheck-pins" title="Re-locate auto-placed pins using improved geocoding">
-              🔄 Re-check Pins
+            <button type="button" class="btn btn-ai btn-sm" id="btn-ai-locate-pins" ${aiLocatingPins ? "disabled" : ""} title="Use Gemini AI to find accurate coordinates for all non-manual pins">
+              ${aiLocatingPins ? "✦ Locating…" : "✦ AI Fix Pins"}
+            </button>
+            <button type="button" class="btn btn-soft btn-sm" id="btn-open-gmaps-all" ${filtered.length === 0 ? "disabled" : ""} title="Open visible stops together in Google Maps">
+              🗺️ Google Maps
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-export-kml" ${pinnedCount === 0 ? "disabled" : ""} title="Export pinned spots as a .kml file for Google My Maps">
+              ⬇️ KML
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-recheck-pins" title="Re-locate auto-placed pins using OpenStreetMap geocoding">
+              🔄
             </button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-unit" title="Switch miles / kilometers">
               ${distanceUnit === "mi" ? "mi" : "km"}
@@ -1090,10 +1107,7 @@ export function renderLocationsView(container, state, trip, modalApi) {
       scrollWheelZoom: false
     }).setView([35.6762, 139.6503], 4);
 
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-      maxZoom: 19
-    }).addTo(leafletMap);
+    L.tileLayer(TILE_LAYER_URL, TILE_LAYER_OPTS).addTo(leafletMap);
 
     markerLayer = L.layerGroup().addTo(leafletMap);
     refLayer = L.layerGroup().addTo(leafletMap);
@@ -1127,6 +1141,93 @@ export function renderLocationsView(container, state, trip, modalApi) {
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
     );
+  });
+
+  container.querySelector("#btn-ai-locate-pins")?.addEventListener("click", async () => {
+    if (!getGeminiKey()) {
+      toast("Add your Gemini API key in Settings first", true);
+      modalApi.openSettingsModal?.();
+      return;
+    }
+    const targets = allLocations.filter(loc => !loc.coordsManual);
+    if (!targets.length) {
+      toast("All pins are already manually placed");
+      return;
+    }
+    aiLocatingPins = true;
+    renderLocationsView(container, state, trip, modalApi);
+    try {
+      const res = await geocodeLocationsWithAI(targets, {
+        tripTitle: trip.title,
+        destination: trip.destination
+      });
+      if (!res.ok) {
+        toast(`AI error: ${res.error}`, true);
+        return;
+      }
+      const entries = Object.entries(res.coordsByKey || {});
+      let updated = 0;
+      for (const [key, coords] of entries) {
+        const loc = targets.find(t => t.key === key);
+        if (!loc || !coords) continue;
+        saveLocationCoords(loc.kind, loc.id, coords.lat, coords.lng, {
+          dayId: loc.dayId,
+          silent: true,
+          manual: false
+        });
+        sessionFailedKeys.delete(loc.key);
+        updated++;
+      }
+      if (updated > 0) {
+        toast(`Updated ${updated} map pin${updated === 1 ? "" : "s"} with Gemini AI`);
+      } else {
+        toast("Gemini couldn't find confident coordinates for those places", true);
+      }
+    } catch (err) {
+      toast(`AI error: ${err?.message || "Connection failed"}`, true);
+    } finally {
+      aiLocatingPins = false;
+      if (state.ui.activeTab === "map") {
+        renderLocationsView(container, state, trip, modalApi);
+      }
+    }
+  });
+
+  container.querySelector("#btn-open-gmaps-all")?.addEventListener("click", () => {
+    if (!filtered.length) return;
+    const maxStops = 10;
+    const startCoords = refPoint && Number.isFinite(refPoint.lat) && Number.isFinite(refPoint.lng)
+      ? { lat: refPoint.lat, lng: refPoint.lng }
+      : null;
+    const stopsForUrl = startCoords
+      ? filtered.filter(l => l.key !== refPoint?.key)
+      : filtered;
+    const url = buildGoogleMapsMultiStopUrl(stopsForUrl, { startCoords, maxStops });
+    window.open(url, "_blank", "noopener,noreferrer");
+    const limitNote = stopsForUrl.length > (startCoords ? maxStops - 1 : maxStops);
+    if (limitNote) {
+      toast("Opened first 10 stops in Google Maps — filter by Day or export KML for all pins");
+    }
+  });
+
+  container.querySelector("#btn-export-kml")?.addEventListener("click", () => {
+    const pinned = filtered.filter(l => l.lat != null && l.lng != null);
+    if (!pinned.length) {
+      toast("No pinned locations to export yet", true);
+      return;
+    }
+    const kml = buildTripKml(trip, pinned);
+    const blob = new Blob([kml], { type: "application/vnd.google-earth.kml+xml" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const slug = String(trip.title || "trip").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "trip";
+    a.href = url;
+    a.download = `${slug}-map.kml`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Exported ${pinned.length} pins — import at mymaps.google.com`);
   });
 
   container.querySelector("#btn-recheck-pins")?.addEventListener("click", () => {

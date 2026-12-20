@@ -369,6 +369,14 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
   const newTodoInputEl = sheet.querySelector("#stop-new-todo-input");
   const newTodoCatEl = sheet.querySelector("#stop-new-todo-cat");
 
+  let stopLat = stop?.lat ?? null;
+  let stopLng = stop?.lng ?? null;
+
+  mapEl.addEventListener("input", () => {
+    stopLat = null;
+    stopLng = null;
+  });
+
   if (focusTime && timeEl) {
     setTimeout(() => timeEl.focus(), 60);
   }
@@ -523,6 +531,8 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
     cost: costEl.value,
     mapLink: mapEl.value.trim(),
     website: webEl.value.trim(),
+    lat: stopLat,
+    lng: stopLng,
     image: imgInput.value.trim(),
     notes: notesEl.value.trim(),
     linkedTodos: linkedTodos.map(t => ({ ...t }))
@@ -537,6 +547,8 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
     costEl.value = snap.cost !== "" && snap.cost != null ? String(snap.cost) : "";
     mapEl.value = snap.mapLink ?? "";
     webEl.value = snap.website ?? "";
+    stopLat = snap.lat ?? null;
+    stopLng = snap.lng ?? null;
     imageUrl = snap.image ?? "";
     imgInput.value = imageUrl;
     gqf.updatePreview(imageUrl);
@@ -608,6 +620,7 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
         });
       }
 
+      const gotAiCoords = f.lat != null && f.lng != null;
       applySnapshot({
         title: snap.title || f.title,
         category: snap.category || f.category,
@@ -617,6 +630,8 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
         cost: snap.cost !== "" ? snap.cost : (f.cost > 0 ? f.cost : ""),
         mapLink: snap.mapLink || f.mapLink,
         website: snap.website || f.website,
+        lat: snap.lat != null && snap.lng != null ? snap.lat : f.lat,
+        lng: snap.lat != null && snap.lng != null ? snap.lng : f.lng,
         image: snap.image || f.image,
         notes: snap.notes || f.notes,
         linkedTodos: [...linkedTodos, ...aiTodosAdded]
@@ -624,6 +639,7 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
       undoBtn?.classList.remove("hidden");
 
       const extras = [];
+      if (gotAiCoords && (snap.lat == null || snap.lng == null)) extras.push("map pin");
       if (f.image && !snap.image) extras.push("photo");
       if (aiTodosAdded.length > 0) {
         extras.push(`${aiTodosAdded.length} ${aiTodosAdded.length === 1 ? "to-do" : "to-dos"}`);
@@ -694,6 +710,8 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
       peopleIds: [...selectedPeopleIds],
       mapLink: mapEl.value.trim() || title,
       website: webEl.value.trim(),
+      lat: stopLat,
+      lng: stopLng,
       image: imageUrl,
       notes: notesEl.value.trim()
     });

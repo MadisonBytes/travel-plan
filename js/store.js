@@ -726,7 +726,11 @@ export function saveStop(dayId, stopData) {
     const locationChanged =
       (stopData.mapLink !== undefined && String(stopData.mapLink || "").trim() !== String(existing.mapLink || "").trim()) ||
       (stopData.title !== undefined && String(stopData.title || "").trim() !== String(existing.title || "").trim());
-    if (locationChanged && !stopData.coordsManual) {
+    const hasNewCoords =
+      stopData.lat != null && stopData.lng != null &&
+      Number.isFinite(Number(stopData.lat)) && Number.isFinite(Number(stopData.lng)) &&
+      !(Number(stopData.lat) === 0 && Number(stopData.lng) === 0);
+    if (locationChanged && !stopData.coordsManual && !hasNewCoords) {
       merged.lat = null;
       merged.lng = null;
       merged.coordsManual = false;
