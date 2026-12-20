@@ -38,11 +38,10 @@ let locatingGps = false;
 let aiLocatingPins = false;
 let selectedLocKey = "";
 
-const TILE_LAYER_URL = "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
+const TILE_LAYER_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}";
 const TILE_LAYER_OPTS = {
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-  subdomains: "abcd",
-  maxZoom: 20
+  attribution: "Tiles &copy; Esri",
+  maxZoom: 19
 };
 
 // Session-only failure set (never persisted so retries always work on reload or Re-check)
