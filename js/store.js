@@ -1,4 +1,4 @@
-import { generateId } from "./utils.js";
+import { extractCoordsFromMapLink, generateId } from "./utils.js";
 import { readLocalRaw, registerSyncStore, writeLocalAndScheduleCloud } from "./sync.js";
 
 const listeners = new Set();
@@ -58,10 +58,28 @@ function normalizeStopComment(raw = {}) {
   };
 }
 
+function coord(val, min, max) {
+  if (val === "" || val == null) return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+}
+
+function resolveCoords(raw = {}) {
+  const lat = coord(raw.lat, -90, 90);
+  const lng = coord(raw.lng, -180, 180);
+  if (lat != null && lng != null && !(lat === 0 && lng === 0)) {
+    return { lat, lng };
+  }
+  const fromLink = extractCoordsFromMapLink(raw.mapLink);
+  if (fromLink) return fromLink;
+  return { lat: null, lng: null };
+}
+
 function normalizeStop(raw = {}) {
   const rawComments = Array.isArray(raw.comments)
     ? raw.comments.map(normalizeStopComment).filter(c => c.text)
     : [];
+  const { lat, lng } = resolveCoords(raw);
   return {
     id: str(raw.id || generateId("stop")),
     time: str(raw.time),
@@ -71,6 +89,8 @@ function normalizeStop(raw = {}) {
     image: str(raw.image),
     mapLink: str(raw.mapLink),
     website: str(raw.website),
+    lat,
+    lng,
     cost: num(raw.cost),
     paid: Boolean(raw.paid),
     starred: Boolean(raw.starred),
@@ -99,6 +119,7 @@ function normalizeDay(raw = {}, index = 0) {
 }
 
 function normalizeHotel(raw = {}) {
+  const { lat, lng } = resolveCoords(raw);
   return {
     id: str(raw.id || generateId("hotel")),
     name: str(raw.name, "Hotel"),
@@ -111,6 +132,8 @@ function normalizeHotel(raw = {}) {
     image: str(raw.image),
     mapLink: str(raw.mapLink),
     website: str(raw.website),
+    lat,
+    lng,
     cost: num(raw.cost),
     paid: Boolean(raw.paid),
     notes: str(raw.notes)
@@ -134,6 +157,7 @@ function normalizeFlight(raw = {}) {
 }
 
 function normalizeSuggestion(raw = {}) {
+  const { lat, lng } = resolveCoords(raw);
   return {
     id: str(raw.id || generateId("place")),
     title: str(raw.title, "Saved Place"),
@@ -142,6 +166,8 @@ function normalizeSuggestion(raw = {}) {
     image: str(raw.image),
     mapLink: str(raw.mapLink),
     website: str(raw.website),
+    lat,
+    lng,
     cost: num(raw.cost),
     notes: str(raw.notes)
   };
@@ -496,9 +522,9 @@ export function normalizeState(raw) {
     : createStarterState().trips;
 
   const activeTrip = trips.find(t => t.id === raw.activeTripId) || trips[0];
-  const validTabs = ["trips", "itinerary", "todo", "budget"];
+  const validTabs = ["trips", "itinerary", "map", "todo", "budget"];
   let rawTab = raw.ui?.activeTab;
-  if (rawTab === "places") rawTab = "itinerary";
+  if (rawTab === "places") rawTab = "map";
   if (rawTab === "stays") rawTab = "todo";
   const activeTab = validTabs.includes(rawTab) ? rawTab : "trips";
   const people = Array.isArray(raw.people) ? raw.people.map((p, i) => normalizePerson(p, i)) : [];
@@ -725,10 +751,43 @@ export function moveStop(dayId, stopId, direction) {
   const day = trip?.days.find(d => d.id === dayId);
   if (!day) return;
   const idx = day.stops.findIndex(s => s.id === stopId);
-  const next = idx + direction;
-  if (idx < 0 || next < 0 || next >= day.stops.length) return;
+  if (idx < 0) return;
+  const targetTimed = Boolean((day.stops[idx].time || "").trim());
+  // Find the nearest sibling in the same timed/untimed group
+  let next = idx + direction;
+  while (next >= 0 && next < day.stops.length) {
+    const siblingTimed = Boolean((day.stops[next].time || "").trim());
+    if (siblingTimed === targetTimed) break;
+    next += direction;
+  }
+  if (next < 0 || next >= day.stops.length) return;
   [day.stops[idx], day.stops[next]] = [day.stops[next], day.stops[idx]];
   commit();
+}
+
+export function saveLocationCoords(kind, id, lat, lng, { dayId = "", silent = false } = {}) {
+  const trip = getActiveTrip();
+  if (!trip || !Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  let item = null;
+  if (kind === "hotel") {
+    item = (trip.hotels || []).find(h => h.id === id);
+  } else if (kind === "suggestion") {
+    item = (trip.suggestions || []).find(s => s.id === id);
+  } else if (kind === "stop") {
+    const day = dayId
+      ? (trip.days || []).find(d => d.id === dayId)
+      : (trip.days || []).find(d => (d.stops || []).some(s => s.id === id));
+    item = day?.stops?.find(s => s.id === id) || null;
+  }
+  if (!item) return false;
+  item.lat = lat;
+  item.lng = lng;
+  if (silent) {
+    writeLocalAndScheduleCloud(state);
+  } else {
+    commit();
+  }
+  return true;
 }
 
 export function toggleStopStar(dayId, stopId) {

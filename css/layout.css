@@ -277,9 +277,9 @@
 .bottom-nav {
   pointer-events: auto;
   width: 100%;
-  max-width: 520px;
+  max-width: 560px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   padding: 6px;
   border-radius: 26px;

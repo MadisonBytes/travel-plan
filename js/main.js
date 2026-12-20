@@ -22,6 +22,7 @@ import { applyTripTheme } from "./themes.js";
 import { esc, toast } from "./utils.js";
 import { renderTripsView } from "./views/trips.js";
 import { focusStopDetail, renderItineraryView } from "./views/itinerary.js";
+import { renderLocationsView } from "./views/locations.js";
 import { renderTodoView } from "./views/todo.js";
 import { renderBudgetView } from "./views/budget.js";
 
@@ -293,6 +294,11 @@ function renderActiveView(state, trip) {
 
   if (tab === "itinerary") {
     renderItineraryView(viewRoot, state, trip, modalApi);
+    return;
+  }
+
+  if (tab === "map") {
+    renderLocationsView(viewRoot, state, trip, modalApi);
     return;
   }
 

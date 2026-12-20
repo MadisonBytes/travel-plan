@@ -33,6 +33,7 @@ import {
   formatDateRange,
   formatMoney,
   formatShortDate,
+  parseTimeToMinutes,
   sanitizeUrl,
   toast
 } from "../utils.js";
@@ -167,11 +168,13 @@ function openDayModal(trip, day, modalApi) {
   });
 }
 
-export function openStopModal(trip, day, stop = null, modalApi) {
+export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea = false, focusTime = false } = {}) {
   const { showModal, closeActiveModal, openSettingsModal, openPeopleModal } = modalApi;
   const isEditing = Boolean(stop);
   let imageUrl = stop?.image || "";
-  let isStarred = Boolean(stop?.starred);
+  let stopLat = stop?.lat ?? null;
+  let stopLng = stop?.lng ?? null;
+  let isStarred = isEditing ? Boolean(stop?.starred) : !defaultAsIdea && false;
   const selectedPeopleIds = new Set(stop?.peopleIds || []);
   let preAutofillSnapshot = null;
   let linkedTodos = stop
@@ -191,7 +194,7 @@ export function openStopModal(trip, day, stop = null, modalApi) {
   const hasGeminiKey = Boolean(getGeminiKey());
 
   const sheet = showModal({
-    title: isEditing ? "Edit Stop" : `Add Stop to ${day.label}`,
+    title: isEditing ? "Edit Stop" : (defaultAsIdea ? `Add Idea to ${day.label}` : `Add Stop to ${day.label}`),
     bodyHtml: `
       <form id="stop-form" class="stack">
         ${renderGoogleQuickFillHtml({ idPrefix: "stop-gqf" })}
@@ -240,8 +243,8 @@ export function openStopModal(trip, day, stop = null, modalApi) {
             </select>
           </div>
           <div class="field">
-            <label for="stop-time">Time (optional)</label>
-            <input id="stop-time" class="control" placeholder="e.g. 10:30 AM" value="${esc(stop?.time || "")}" />
+            <label for="stop-time">Time (blank = Suggested Idea)</label>
+            <input id="stop-time" class="control" placeholder="e.g. 10:30 AM (or leave blank)" value="${esc(stop?.time || "")}" />
           </div>
         </div>
 
@@ -356,6 +359,10 @@ export function openStopModal(trip, day, stop = null, modalApi) {
   const todosListEl = sheet.querySelector("#stop-linked-todos-list");
   const newTodoInputEl = sheet.querySelector("#stop-new-todo-input");
   const newTodoCatEl = sheet.querySelector("#stop-new-todo-cat");
+
+  if (focusTime && timeEl) {
+    setTimeout(() => timeEl.focus(), 60);
+  }
 
   const renderLinkedTodoDrafts = () => {
     if (!todosListEl) return;
@@ -593,7 +600,7 @@ export function openStopModal(trip, day, stop = null, modalApi) {
       applySnapshot({
         title: snap.title || f.title,
         category: snap.category || f.category,
-        time: snap.time || f.time,
+        time: snap.time || (defaultAsIdea ? "" : f.time),
         duration: snap.duration || f.duration,
         cost: snap.cost !== "" ? snap.cost : (f.cost > 0 ? f.cost : ""),
         mapLink: snap.mapLink || f.mapLink,
@@ -602,6 +609,10 @@ export function openStopModal(trip, day, stop = null, modalApi) {
         notes: snap.notes || f.notes,
         linkedTodos: [...linkedTodos, ...aiTodosAdded]
       });
+      if (f.lat != null && f.lng != null) {
+        stopLat = f.lat;
+        stopLng = f.lng;
+      }
       undoBtn?.classList.remove("hidden");
 
       const extras = [];
@@ -674,6 +685,8 @@ export function openStopModal(trip, day, stop = null, modalApi) {
       peopleIds: [...selectedPeopleIds],
       mapLink: mapEl.value.trim() || title,
       website: webEl.value.trim(),
+      lat: stopLat,
+      lng: stopLng,
       image: imageUrl,
       notes: notesEl.value.trim()
     });
@@ -735,6 +748,58 @@ function renderDayFlights(trip, day, isEdit) {
   `;
 }
 
+function renderDayHotelQuickLinks(trip, day) {
+  const matchedHotels = getHotelsForDay(trip, day);
+  const hotelStops = (day.stops || []).filter(s => s.category === "hotel");
+
+  const items = [];
+  const seenNames = new Set();
+
+  matchedHotels.forEach(({ hotel, status }) => {
+    const mapHref = buildMapUrl(hotel.mapLink || hotel.name, hotel.city || day.city || trip.destination);
+    const statusShort = status === "check-in" ? "Check-in" : status === "check-out" ? "Check-out" : "Staying";
+    seenNames.add(hotel.name.trim().toLowerCase());
+    items.push({
+      targetId: `day-hotel-${hotel.id}`,
+      name: hotel.name,
+      badge: statusShort,
+      mapHref
+    });
+  });
+
+  hotelStops.forEach(s => {
+    const key = s.title.trim().toLowerCase();
+    if (seenNames.has(key)) return;
+    seenNames.add(key);
+    const mapHref = buildMapUrl(s.mapLink || s.title, day.city || trip.destination);
+    items.push({
+      targetId: `day-stop-${s.id}`,
+      name: s.title,
+      badge: s.time || "Stay",
+      mapHref
+    });
+  });
+
+  if (!items.length) return "";
+
+  return `
+    <div class="day-hotel-quickbar" aria-label="Hotels for this day">
+      ${items.map(item => `
+        <div class="hotel-quick-group">
+          <button type="button" class="hotel-quick-btn" data-jump-hotel="${esc(item.targetId)}" title="Jump to ${esc(item.name)}">
+            <span aria-hidden="true">🏨</span>
+            <span class="hotel-quick-name">${esc(item.name)}</span>
+            ${item.badge ? `<span class="hotel-quick-tag">${esc(item.badge)}</span>` : ""}
+          </button>
+          <a class="hotel-quick-map" href="${esc(item.mapHref)}" target="_blank" rel="noopener noreferrer" title="Directions to ${esc(item.name)}" aria-label="Directions to ${esc(item.name)}">
+            📍
+          </a>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
 function renderDayHotels(trip, day, isEdit) {
   const matchedHotels = getHotelsForDay(trip, day);
   if (!matchedHotels.length) return "";
@@ -752,7 +817,7 @@ function renderDayHotels(trip, day, isEdit) {
         const webHref = sanitizeUrl(hotel.website);
         const dateRange = formatDateRange(hotel.checkIn, hotel.checkOut);
         return `
-          <article class="card hotel-anchor">
+          <article class="card hotel-anchor" id="day-hotel-${esc(hotel.id)}">
             <a class="stop-medallion" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer" title="Open hotel in Google Maps">
               ${hotel.image
                 ? `<img src="${esc(hotel.image)}" alt="${esc(hotel.name)}" loading="lazy" />`
@@ -782,101 +847,162 @@ function renderDayHotels(trip, day, isEdit) {
 }
 
 /* =====================================================================
-   TIMELINE STOPS
+   TIMELINE STOPS (TIME-ORDERED SCHEDULE + UNTIMED SUGGESTED IDEAS)
    ===================================================================== */
+function renderStopCardHtml(trip, day, s, isEdit, { isIdea = false, groupIdx = 0, groupLen = 1 } = {}) {
+  const cat = getCatMeta(s.category);
+  const mapHref = buildMapUrl(s.mapLink || s.title, day.city || trip.destination);
+  const webHref = sanitizeUrl(s.website);
+  const noteCount = Array.isArray(s.comments) ? s.comments.length : 0;
+  const stopTodos = getTodosForStop(trip, s.id);
+  const pendingTodos = stopTodos.filter(t => !t.done);
+
+  return `
+    <article class="stop-card stop-card-clickable card ${s.starred ? "is-must" : "is-suggestion"} ${isIdea ? "is-flexible-idea" : ""}" id="day-stop-${esc(s.id)}" data-open-stop="${esc(s.id)}">
+      <div class="row-between" style="margin-bottom:6px; gap:8px;">
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          ${s.duration ? `<span class="stop-duration-tag" style="margin-bottom:0;">🚗 ${esc(s.duration)}</span>` : ""}
+          <span class="priority-pill ${s.starred ? "must" : ""}">
+            ${s.starred ? "★ Must-Do" : (isIdea ? "💡 Idea" : "☆ Suggestion")}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="star-toggle-btn ${s.starred ? "starred" : ""}"
+          data-toggle-star="${esc(s.id)}"
+          title="${s.starred ? "Starred as Must-Do (click to make Suggestion)" : "Suggestion (click to star as Must-Do)"}"
+          aria-label="${s.starred ? "Unstar must-do" : "Star as must-do"}"
+        >
+          ${s.starred ? "★" : "☆"}
+        </button>
+      </div>
+
+      <div class="stop-card-body">
+        <div class="stop-medallion">
+          ${s.image
+            ? `<img src="${esc(s.image)}" alt="${esc(s.title)}" loading="lazy" />`
+            : `<span class="stop-medallion-fallback">${cat ? cat.icon : "📍"}</span>`
+          }
+        </div>
+
+        <div class="stop-info">
+          <div class="stop-meta-row">
+            ${s.time ? `<span class="stop-time">🕒 ${esc(s.time)}</span>` : `<span class="stop-anytime-pill">Anytime</span>`}
+            ${cat ? `<span class="pill">${cat.icon} ${esc(cat.label)}</span>` : ""}
+            ${s.cost > 0 ? `<span class="pill pill-accent">${esc(formatMoney(s.cost, trip.currency))}${s.paid ? " ✓" : ""}</span>` : ""}
+          </div>
+          <h4 class="stop-title">${esc(s.title)}</h4>
+          ${renderPeopleBadgesHtml(s.peopleIds)}
+          ${s.notes ? `<p class="stop-notes">${esc(s.notes)}</p>` : ""}
+          ${stopTodos.length > 0 ? `
+            <div class="stop-todo-preview-row">
+              <span class="stop-todo-chip ${pendingTodos.length === 0 ? "is-done" : ""}">
+                ${pendingTodos.length === 0
+                  ? `✅ ${stopTodos.length} ${stopTodos.length === 1 ? "To-Do" : "To-Dos"} done`
+                  : pendingTodos.length === 1
+                    ? `☑ To-Do: ${esc(pendingTodos[0].title)}`
+                    : `☑ ${pendingTodos.length} To-Dos: ${esc(pendingTodos[0].title)} +${pendingTodos.length - 1}`}
+              </span>
+            </div>
+          ` : ""}
+          <div class="stop-links-row">
+            <a class="link-chip" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Maps</a>
+            ${webHref ? `<a class="link-chip" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer">🌐 Website</a>` : ""}
+            ${noteCount > 0 ? `<span class="stop-note-count-chip">💬 ${noteCount} ${noteCount === 1 ? "note" : "notes"}</span>` : ""}
+          </div>
+        </div>
+      </div>
+
+      ${isEdit ? `
+        <div class="stop-edit-bar">
+          ${isIdea ? `
+            <button type="button" class="btn btn-ghost btn-sm" data-move-stop="${esc(s.id)}" data-dir="-1" ${groupIdx <= 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-move-stop="${esc(s.id)}" data-dir="1" ${groupIdx >= groupLen - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-set-stop-time="${esc(s.id)}">🕒 Set Time</button>
+          ` : ""}
+          <button type="button" class="btn btn-soft btn-sm" data-edit-stop="${esc(s.id)}">✎ Edit</button>
+          <button type="button" class="btn btn-danger btn-sm" data-delete-stop="${esc(s.id)}">✕</button>
+        </div>
+      ` : ""}
+    </article>
+  `;
+}
+
 function renderTimelineStops(trip, day, stops, isEdit) {
   if (!stops.length) {
     return `
       <div class="empty-state">
         <h3>No stops planned for ${esc(day.label)}</h3>
-        <p class="small">${isEdit ? "Tap + Add to build your route (or use AI Auto-Fill)." : "Switch to Edit mode to add stops, photos, and Google Maps links."}</p>
+        <p class="small">${isEdit ? "Tap + Add to schedule a timed stop, or add flexible ideas without a time." : "Switch to Edit mode to add timed stops, flexible ideas, and Google Maps links."}</p>
       </div>
     `;
   }
 
-  return `
-    <div class="route-timeline">
-      ${stops.map((s, idx) => {
-        const cat = getCatMeta(s.category);
-        const mapHref = buildMapUrl(s.mapLink || s.title, day.city || trip.destination);
-        const webHref = sanitizeUrl(s.website);
-        const origIdx = day.stops.findIndex(x => x.id === s.id);
-        const noteCount = Array.isArray(s.comments) ? s.comments.length : 0;
-        const stopTodos = getTodosForStop(trip, s.id);
-        const pendingTodos = stopTodos.filter(t => !t.done);
-        return `
+  // Split into timed stops (sorted chronologically) and untimed suggested ideas
+  const timedStops = stops
+    .map((s, origIdx) => ({ stop: s, origIdx, mins: parseTimeToMinutes(s.time) }))
+    .filter(item => Boolean((item.stop.time || "").trim()))
+    .sort((a, b) => {
+      if (a.mins != null && b.mins != null) {
+        return a.mins !== b.mins ? a.mins - b.mins : a.origIdx - b.origIdx;
+      }
+      if (a.mins != null) return -1;
+      if (b.mins != null) return 1;
+      return a.origIdx - b.origIdx;
+    })
+    .map(item => item.stop);
+
+  const ideaStops = stops.filter(s => !(s.time || "").trim());
+
+  const timedHtml = timedStops.length ? `
+    <section class="stack" style="gap:10px;">
+      <div class="itinerary-group-head">
+        <div class="row" style="gap:8px;">
+          <span class="itinerary-group-title">🕒 Scheduled Timeline</span>
+          <span class="pill">${timedStops.length}</span>
+        </div>
+        <span class="small muted">Ordered by time</span>
+      </div>
+      <div class="route-timeline">
+        ${timedStops.map((s, idx) => `
           <div class="timeline-item">
             <div class="timeline-rail">
               <span class="timeline-dot ${s.starred ? "must" : "suggestion"}"></span>
-              ${idx < stops.length - 1 ? `<span class="timeline-line"></span>` : ""}
+              ${idx < timedStops.length - 1 ? `<span class="timeline-line"></span>` : ""}
             </div>
-            <article class="stop-card stop-card-clickable card ${s.starred ? "is-must" : "is-suggestion"}" data-open-stop="${esc(s.id)}">
-              <div class="row-between" style="margin-bottom:6px; gap:8px;">
-                <div class="row" style="gap:6px; flex-wrap:wrap;">
-                  ${s.duration ? `<span class="stop-duration-tag" style="margin-bottom:0;">🚗 ${esc(s.duration)}</span>` : ""}
-                  <span class="priority-pill ${s.starred ? "must" : ""}">
-                    ${s.starred ? "★ Must-Do" : "☆ Suggestion"}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  class="star-toggle-btn ${s.starred ? "starred" : ""}"
-                  data-toggle-star="${esc(s.id)}"
-                  title="${s.starred ? "Starred as Must-Do (click to make Suggestion)" : "Suggestion (click to star as Must-Do)"}"
-                  aria-label="${s.starred ? "Unstar must-do" : "Star as must-do"}"
-                >
-                  ${s.starred ? "★" : "☆"}
-                </button>
-              </div>
-
-              <div class="stop-card-body">
-                <div class="stop-medallion">
-                  ${s.image
-                    ? `<img src="${esc(s.image)}" alt="${esc(s.title)}" loading="lazy" />`
-                    : `<span class="stop-medallion-fallback">${cat ? cat.icon : "📍"}</span>`
-                  }
-                </div>
-
-                <div class="stop-info">
-                  <div class="stop-meta-row">
-                    ${s.time ? `<span class="stop-time">${esc(s.time)}</span>` : ""}
-                    ${cat ? `<span class="pill">${cat.icon} ${esc(cat.label)}</span>` : ""}
-                    ${s.cost > 0 ? `<span class="pill pill-accent">${esc(formatMoney(s.cost, trip.currency))}${s.paid ? " ✓" : ""}</span>` : ""}
-                  </div>
-                  <h4 class="stop-title">${esc(s.title)}</h4>
-                  ${renderPeopleBadgesHtml(s.peopleIds)}
-                  ${s.notes ? `<p class="stop-notes">${esc(s.notes)}</p>` : ""}
-                  ${stopTodos.length > 0 ? `
-                    <div class="stop-todo-preview-row">
-                      <span class="stop-todo-chip ${pendingTodos.length === 0 ? "is-done" : ""}">
-                        ${pendingTodos.length === 0
-                          ? `✅ ${stopTodos.length} ${stopTodos.length === 1 ? "To-Do" : "To-Dos"} done`
-                          : pendingTodos.length === 1
-                            ? `☑ To-Do: ${esc(pendingTodos[0].title)}`
-                            : `☑ ${pendingTodos.length} To-Dos: ${esc(pendingTodos[0].title)} +${pendingTodos.length - 1}`}
-                      </span>
-                    </div>
-                  ` : ""}
-                  <div class="stop-links-row">
-                    <a class="link-chip" href="${esc(mapHref)}" target="_blank" rel="noopener noreferrer">📍 Maps</a>
-                    ${webHref ? `<a class="link-chip" href="${esc(webHref)}" target="_blank" rel="noopener noreferrer">🌐 Website</a>` : ""}
-                    ${noteCount > 0 ? `<span class="stop-note-count-chip">💬 ${noteCount} ${noteCount === 1 ? "note" : "notes"}</span>` : ""}
-                  </div>
-                </div>
-              </div>
-
-              ${isEdit ? `
-                <div class="stop-edit-bar">
-                  <button type="button" class="btn btn-ghost btn-sm" data-move-stop="${esc(s.id)}" data-dir="-1" ${origIdx <= 0 ? "disabled" : ""}>↑</button>
-                  <button type="button" class="btn btn-ghost btn-sm" data-move-stop="${esc(s.id)}" data-dir="1" ${origIdx >= day.stops.length - 1 ? "disabled" : ""}>↓</button>
-                  <button type="button" class="btn btn-soft btn-sm" data-edit-stop="${esc(s.id)}">✎ Edit</button>
-                  <button type="button" class="btn btn-danger btn-sm" data-delete-stop="${esc(s.id)}">✕</button>
-                </div>
-              ` : ""}
-            </article>
+            ${renderStopCardHtml(trip, day, s, isEdit, { isIdea: false, groupIdx: idx, groupLen: timedStops.length })}
           </div>
-        `;
-      }).join("")}
+        `).join("")}
+      </div>
+    </section>
+  ` : "";
+
+  const ideasHtml = (ideaStops.length || isEdit) ? `
+    <section class="stack ideas-section" style="gap:10px;">
+      <div class="itinerary-group-head">
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <span class="itinerary-group-title">💡 Suggested Ideas</span>
+          <span class="pill">${ideaStops.length}</span>
+          <span class="small muted">No specific time</span>
+        </div>
+        ${isEdit ? `<button type="button" class="btn btn-soft btn-sm" id="btn-add-idea">+ Add Idea</button>` : ""}
+      </div>
+      ${ideaStops.length ? `
+        <div class="stack" style="gap:10px;">
+          ${ideaStops.map((s, idx) => renderStopCardHtml(trip, day, s, isEdit, { isIdea: true, groupIdx: idx, groupLen: ideaStops.length })).join("")}
+        </div>
+      ` : `
+        <div class="ideas-empty-hint">
+          <span class="small muted">Add flexible places or backup ideas here — leave the time blank and schedule them anytime.</span>
+        </div>
+      `}
+    </section>
+  ` : "";
+
+  return `
+    <div class="stack" style="gap:18px;">
+      ${timedHtml}
+      ${ideasHtml}
     </div>
   `;
 }
@@ -1422,6 +1548,8 @@ export function renderItineraryView(container, state, trip, modalApi) {
             <span class="pill pill-accent">🚗 Total Drive: ${esc(day.totalDrive)}</span>
           </div>
         ` : ""}
+
+        ${renderDayHotelQuickLinks(trip, day)}
       </div>
 
       <!-- Flights for this Day -->
@@ -1455,6 +1583,30 @@ export function renderItineraryView(container, state, trip, modalApi) {
 
   container.querySelector("#btn-add-stop")?.addEventListener("click", () => {
     openStopModal(trip, day, null, modalApi);
+  });
+
+  container.querySelector("#btn-add-idea")?.addEventListener("click", () => {
+    openStopModal(trip, day, null, modalApi, { defaultAsIdea: true });
+  });
+
+  container.querySelectorAll("[data-jump-hotel]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById(btn.dataset.jumpHotel);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.remove("hotel-jump-highlight");
+      // Force reflow so repeat clicks replay the highlight pulse
+      void el.offsetWidth;
+      el.classList.add("hotel-jump-highlight");
+      setTimeout(() => el.classList.remove("hotel-jump-highlight"), 1500);
+    });
+  });
+
+  container.querySelectorAll("[data-set-stop-time]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const target = day.stops.find(s => s.id === btn.dataset.setStopTime);
+      if (target) openStopModal(trip, day, target, modalApi, { focusTime: true });
+    });
   });
 
   container.querySelectorAll("[data-delete-day-flight]").forEach(btn => {

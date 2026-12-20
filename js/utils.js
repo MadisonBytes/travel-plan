@@ -35,6 +35,115 @@ export function buildMapUrl(input, cityName = "") {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(query)}`;
 }
 
+/**
+ * Parse a human-friendly time string (e.g. "9:00 AM", "14:30", "2 PM", "12:15pm")
+ * into minutes since midnight (0..1439). Returns null if unparseable or empty.
+ */
+export function parseTimeToMinutes(timeStr) {
+  const raw = String(timeStr || "").trim();
+  if (!raw) return null;
+
+  // Match 12-hour format: 9:30 AM, 9am, 12:00 p.m., 2:15pm (take first time if range like "10:00 AM - 11:30 AM")
+  const m12 = raw.match(/\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)\b/i);
+  if (m12) {
+    let h = Number(m12[1]);
+    const min = m12[2] ? Number(m12[2]) : 0;
+    const period = m12[3].toLowerCase().replace(/\./g, "");
+    if (h >= 1 && h <= 12 && min >= 0 && min <= 59) {
+      if (period === "am") {
+        if (h === 12) h = 0;
+      } else {
+        if (h !== 12) h += 12;
+      }
+      return h * 60 + min;
+    }
+  }
+
+  // Match 24-hour format: 14:30, 09:00
+  const m24 = raw.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+  if (m24) {
+    return Number(m24[1]) * 60 + Number(m24[2]);
+  }
+
+  return null;
+}
+
+/**
+ * Extract { lat, lng } from common Google Maps URLs or coordinate strings.
+ * Returns null if no coordinates are present.
+ */
+export function extractCoordsFromMapLink(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return null;
+
+  const isValid = (lat, lng) =>
+    Number.isFinite(lat) && Number.isFinite(lng) &&
+    lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 &&
+    !(lat === 0 && lng === 0);
+
+  // Google Maps data params: !3dLAT!4dLNG (most accurate pin location)
+  const bangMatch = raw.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  if (bangMatch) {
+    const lat = Number(bangMatch[1]);
+    const lng = Number(bangMatch[2]);
+    if (isValid(lat, lng)) return { lat, lng };
+  }
+
+  // Google Maps viewport: /@LAT,LNG,17z
+  const atMatch = raw.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  if (atMatch) {
+    const lat = Number(atMatch[1]);
+    const lng = Number(atMatch[2]);
+    if (isValid(lat, lng)) return { lat, lng };
+  }
+
+  // Query param ?q=LAT,LNG or ?ll=LAT,LNG or ?destination=LAT,LNG
+  const paramMatch = raw.match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+)(?:%2C|,)\s*(-?\d+\.\d+)/i);
+  if (paramMatch) {
+    const lat = Number(paramMatch[1]);
+    const lng = Number(paramMatch[2]);
+    if (isValid(lat, lng)) return { lat, lng };
+  }
+
+  // Plain "lat, lng"
+  const plainMatch = raw.match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/);
+  if (plainMatch) {
+    const lat = Number(plainMatch[1]);
+    const lng = Number(plainMatch[2]);
+    if (isValid(lat, lng)) return { lat, lng };
+  }
+
+  return null;
+}
+
+/**
+ * Haversine distance in kilometers between two { lat, lng } coordinates.
+ */
+export function haversineKm(a, b) {
+  if (!a || !b) return Infinity;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h = sinLat * sinLat + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+export function formatDistance(km, unit = "mi") {
+  if (!Number.isFinite(km)) return "";
+  if (unit === "km") {
+    if (km < 1) return `${Math.round(km * 1000)} m`;
+    if (km < 10) return `${km.toFixed(1)} km`;
+    return `${Math.round(km)} km`;
+  }
+  const miles = km * 0.621371;
+  if (miles < 0.1) return `${Math.round(miles * 5280)} ft`;
+  if (miles < 10) return `${miles.toFixed(1)} mi`;
+  return `${Math.round(miles)} mi`;
+}
+
 export function toast(msg, isError = false) {
   const box = document.getElementById("toast-box");
   if (!box) return;

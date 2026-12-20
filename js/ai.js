@@ -244,7 +244,8 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     "7. Write helpful, concise `notes` (1-2 short sentences: practical tip, booking advice, or what to try/see).",
     "8. For finding a real photo of this place: set `wikipediaTitle` to the exact English Wikipedia article title if one exists for this landmark/place/dish (otherwise \"\"), and set `imageSearchQuery` to a clean 2-5 word search query for a photo of this place (e.g. 'Itsukushima Shrine Miyajima' or 'Hiroshima okonomiyaki').",
     `9. Check if this activity genuinely requires any pre-trip or advance TO-DO items (e.g. advance/timed-entry tickets, restaurant reservations, permits, ferry/train bookings, special packing gear, or anything the user explicitly mentioned as a TODO/reminder in their input or notes). Return \`todos\` as an array of 0 to 2 concise objects: { "title": string, "category": one of ${VALID_TODO_CATEGORIES.join("|")}, "priority": "high" | "normal", "notes": string }. Return [] if no special preparation is needed (e.g. casual walk-in spots or free parks).`,
-    "10. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"time\": string, \"duration\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"wikipediaTitle\": string, \"imageSearchQuery\": string, \"todos\": array }.",
+    "10. If you know the approximate geographic coordinates of this place, also include numeric `lat` and `lng` (or null if uncertain).",
+    "11. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"time\": string, \"duration\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"lat\": number|null, \"lng\": number|null, \"wikipediaTitle\": string, \"imageSearchQuery\": string, \"todos\": array }.",
     "",
     "Trip & Day Context:",
     JSON.stringify({
@@ -307,6 +308,13 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     })
     .filter(Boolean);
 
+  const latNum = Number(raw.lat);
+  const lngNum = Number(raw.lng);
+  const hasCoords = raw.lat != null && raw.lng != null &&
+    Number.isFinite(latNum) && Number.isFinite(lngNum) &&
+    latNum >= -90 && latNum <= 90 && lngNum >= -180 && lngNum <= 180 &&
+    !(latNum === 0 && lngNum === 0);
+
   const filled = {
     title: resolvedTitle,
     category: VALID_STOP_CATEGORIES.includes(rawCategory) ? rawCategory : "",
@@ -315,6 +323,8 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     cost: Number.isFinite(costNum) && costNum >= 0 ? Math.round(costNum * 100) / 100 : 0,
     mapLink: String(raw.mapLink || "").trim(),
     website: sanitizeUrl(raw.website || ""),
+    lat: hasCoords ? latNum : null,
+    lng: hasCoords ? lngNum : null,
     image: resolvedImage,
     notes: String(raw.notes || "").trim(),
     todos
