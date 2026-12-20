@@ -673,7 +673,7 @@ export function selectDay(dayId) {
   commit({ sync: false });
 }
 
-export function addDay(data = {}) {
+export function addDay(data = {}, { select = true } = {}) {
   const trip = getActiveTrip();
   if (!trip) return null;
   const day = normalizeDay({
@@ -682,7 +682,7 @@ export function addDay(data = {}) {
     label: data.label || `Day ${trip.days.length + 1}`
   }, trip.days.length);
   trip.days.push(day);
-  trip.activeDayId = day.id;
+  if (select) trip.activeDayId = day.id;
   commit();
   return day;
 }
@@ -1002,6 +1002,138 @@ export function getFlightsForDay(trip, day) {
     if (day.date && f.date) return f.date === day.date;
     return false;
   });
+}
+
+function nextIsoDate(iso) {
+  if (!iso) return "";
+  const parts = String(iso).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return "";
+  const d = new Date(parts[0], parts[1] - 1, parts[2] + 1);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Ensure a day exists right after sourceDayId (creating it if needed with next date).
+ */
+export function ensureNextDay(sourceDayId, { select = false } = {}) {
+  const trip = getActiveTrip();
+  if (!trip) return { day: null, created: false };
+  const idx = trip.days.findIndex(d => d.id === sourceDayId);
+  if (idx < 0) return { day: null, created: false };
+  if (idx + 1 < trip.days.length) {
+    return { day: trip.days[idx + 1], created: false };
+  }
+  const sourceDay = trip.days[idx];
+  const created = addDay({
+    label: `Day ${trip.days.length + 1}`,
+    date: nextIsoDate(sourceDay.date),
+    city: sourceDay.city || ""
+  }, { select });
+  return { day: created, created: Boolean(created) };
+}
+
+/**
+ * Extend an existing trip.hotels entry so it also covers targetDayId.
+ */
+export function addHotelToDay(hotelId, targetDayId) {
+  const trip = getActiveTrip();
+  if (!trip) return false;
+  const hotel = trip.hotels.find(h => h.id === hotelId);
+  const targetDay = trip.days.find(d => d.id === targetDayId);
+  if (!hotel || !targetDay) return false;
+
+  const existingDayIds = new Set(Array.isArray(hotel.dayIds) ? hotel.dayIds : []);
+  // Preserve any days already matched via dates or legacy hotelId
+  trip.days.forEach(d => {
+    if (getHotelsForDay(trip, d).some(m => m.hotel.id === hotel.id)) {
+      existingDayIds.add(d.id);
+    }
+  });
+  existingDayIds.add(targetDay.id);
+  hotel.dayIds = [...existingDayIds];
+
+  // Keep check-in / check-out date range aligned when both have ISO dates
+  if (targetDay.date && hotel.checkIn) {
+    if (targetDay.date > (hotel.checkOut || hotel.checkIn)) {
+      hotel.checkOut = targetDay.date;
+    } else if (targetDay.date < hotel.checkIn) {
+      hotel.checkIn = targetDay.date;
+    }
+  }
+
+  commit();
+  return true;
+}
+
+/**
+ * Copy a hotel-category stop from sourceDayId onto targetDayId
+ * (zeroes cost/paid on the copy to avoid double-counting a multi-night stay in Budget).
+ */
+export function copyHotelStopToDay(sourceDayId, stopId, targetDayId) {
+  const trip = getActiveTrip();
+  if (!trip || sourceDayId === targetDayId) return null;
+  const sourceDay = trip.days.find(d => d.id === sourceDayId);
+  const targetDay = trip.days.find(d => d.id === targetDayId);
+  const stop = sourceDay?.stops.find(s => s.id === stopId);
+  if (!stop || !targetDay) return null;
+
+  const duplicate = normalizeStop({
+    ...stop,
+    id: generateId("stop"),
+    category: "hotel",
+    time: "",
+    cost: 0,
+    paid: false,
+    comments: []
+  });
+  targetDay.stops.push(duplicate);
+  commit();
+  return duplicate;
+}
+
+/**
+ * Copy or move one or more stops/ideas ({ sourceDayId, stopId }) to targetDayId in a single commit.
+ */
+export function transferStopsToDay(items = [], targetDayId, { mode = "copy", asIdea = false } = {}) {
+  const trip = getActiveTrip();
+  if (!trip || !targetDayId || !Array.isArray(items) || !items.length) return 0;
+  const targetDay = trip.days.find(d => d.id === targetDayId);
+  if (!targetDay) return 0;
+
+  let count = 0;
+  items.forEach(({ sourceDayId, stopId }) => {
+    if (!sourceDayId || !stopId || sourceDayId === targetDayId) return;
+    const sourceDay = trip.days.find(d => d.id === sourceDayId);
+    if (!sourceDay) return;
+    const idx = sourceDay.stops.findIndex(s => s.id === stopId);
+    if (idx < 0) return;
+    const orig = sourceDay.stops[idx];
+
+    if (mode === "move") {
+      sourceDay.stops.splice(idx, 1);
+      if (asIdea) orig.time = "";
+      targetDay.stops.push(orig);
+      (trip.todos || []).forEach(td => {
+        if (td.stopId === orig.id) td.dayId = targetDay.id;
+      });
+      count++;
+    } else {
+      const cloned = normalizeStop({
+        ...orig,
+        id: generateId("stop"),
+        time: asIdea ? "" : orig.time,
+        comments: []
+      });
+      targetDay.stops.push(cloned);
+      count++;
+    }
+  });
+
+  if (count > 0) commit();
+  return count;
 }
 
 /* =====================================================================
