@@ -2503,3 +2503,27 @@ textarea {
   color: var(--accent);
   border-color: transparent;
 }
+
+/* Open / Closed Hours Pill */
+.stop-hours-row {
+  margin: 4px 0 4px;
+}
+
+.hours-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.hours-pill.is-closed {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.25);
+  color: var(--danger);
+}

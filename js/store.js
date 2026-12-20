@@ -84,6 +84,7 @@ function normalizeStop(raw = {}) {
     id: str(raw.id || generateId("stop")),
     time: str(raw.time),
     duration: str(raw.duration),
+    hours: str(raw.hours),
     title: str(raw.title, "Untitled Stop"),
     category: str(raw.category),
     image: str(raw.image),

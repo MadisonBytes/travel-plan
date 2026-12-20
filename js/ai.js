@@ -231,21 +231,33 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
     return { ok: false, missingKey: true, error: "Add your Gemini API key in Settings first." };
   }
 
+  let dayOfWeek = "";
+  if (context.dayDate) {
+    const parts = String(context.dayDate).split("-").map(Number);
+    if (parts.length === 3 && !parts.some(Number.isNaN)) {
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      if (!Number.isNaN(dt.getTime())) {
+        dayOfWeek = dt.toLocaleDateString("en-US", { weekday: "long" });
+      }
+    }
+  }
+
   const prompt = [
     "You are a knowledgeable travel planner assistant.",
     "Given partial inputs for a travel itinerary stop and trip context, fill in the missing details accurately and concisely.",
     "Rules:",
-    "1. Preserve the user's intent. If they already provided a specific title, time, cost, or link, keep or refine it gently.",
+    "1. Preserve the user's intent. If they already provided a specific title, time, cost, hours, or link, keep or refine it gently.",
     `2. Pick the best category from: ${VALID_STOP_CATEGORIES.join(", ")}.`,
-    "3. Suggest a realistic `time` (e.g. '10:30 AM') that fits nicely with other stops on the day, and a concise `duration` (e.g. '1.5 hrs', '45 min').",
-    `4. Estimate a realistic \`cost\` as a non-negative number in ${context.currency || "USD"} (0 if free).`,
-    "5. Set `mapLink` to the user's URL if they gave one, otherwise a clean place name + city/address string suitable for Google Maps search.",
-    "6. Only set `website` to a real official https:// URL if you are confident it exists; otherwise return \"\".",
-    "7. Write helpful, concise `notes` (1-2 short sentences: practical tip, booking advice, or what to try/see).",
-    "8. For finding a real photo of this place: set `wikipediaTitle` to the exact English Wikipedia article title if one exists for this landmark/place/dish (otherwise \"\"), and set `imageSearchQuery` to a clean 2-5 word search query for a photo of this place (e.g. 'Itsukushima Shrine Miyajima' or 'Hiroshima okonomiyaki').",
-    `9. Check if this activity genuinely requires any pre-trip or advance TO-DO items (e.g. advance/timed-entry tickets, restaurant reservations, permits, ferry/train bookings, special packing gear, or anything the user explicitly mentioned as a TODO/reminder in their input or notes). Return \`todos\` as an array of 0 to 2 concise objects: { "title": string, "category": one of ${VALID_TODO_CATEGORIES.join("|")}, "priority": "high" | "normal", "notes": string }. Return [] if no special preparation is needed (e.g. casual walk-in spots or free parks).`,
-    "10. If you know the approximate geographic coordinates of this place, also include numeric `lat` and `lng` (or null if uncertain).",
-    "11. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"time\": string, \"duration\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"lat\": number|null, \"lng\": number|null, \"wikipediaTitle\": string, \"imageSearchQuery\": string, \"todos\": array }.",
+    "3. Suggest a concise `duration` (e.g. '1.5 hrs', '45 min'). Do NOT suggest a specific `time` — leave it out so stops default to flexible suggested ideas.",
+    "4. Set `hours` to the place's typical open/closed hours if applicable. Pay special attention to `dayOfWeek` / `dayDate` when hours are day-specific (e.g. 'Tue: 9:00 AM – 5:00 PM', '11:00 AM – 9:00 PM (Closed Mon)', or 'Closed on Mondays! (Tue–Sun 9 AM–5 PM)' if it is closed on that day). Return \"\" if it is always open (e.g. open public park/street) or hours do not apply.",
+    `5. Estimate a realistic \`cost\` as a non-negative number in ${context.currency || "USD"} (0 if free).`,
+    "6. Set `mapLink` to the user's URL if they gave one, otherwise a clean place name + city/address string suitable for Google Maps search.",
+    "7. Only set `website` to a real official https:// URL if you are confident it exists; otherwise return \"\".",
+    "8. Write helpful, concise `notes` (1-2 short sentences: practical tip, booking advice, or what to try/see).",
+    "9. For finding a real photo of this place: set `wikipediaTitle` to the exact English Wikipedia article title if one exists for this landmark/place/dish (otherwise \"\"), and set `imageSearchQuery` to a clean 2-5 word search query for a photo of this place (e.g. 'Itsukushima Shrine Miyajima' or 'Hiroshima okonomiyaki').",
+    `10. Check if this activity genuinely requires any pre-trip or advance TO-DO items (e.g. advance/timed-entry tickets, restaurant reservations, permits, ferry/train bookings, special packing gear, or anything the user explicitly mentioned as a TODO/reminder in their input or notes). Return \`todos\` as an array of 0 to 2 concise objects: { "title": string, "category": one of ${VALID_TODO_CATEGORIES.join("|")}, "priority": "high" | "normal", "notes": string }. Return [] if no special preparation is needed (e.g. casual walk-in spots or free parks).`,
+    "11. If you know the approximate geographic coordinates of this place, also include numeric `lat` and `lng` (or null if uncertain).",
+    "12. Return ONLY valid JSON with keys: { \"title\": string, \"category\": string, \"duration\": string, \"hours\": string, \"cost\": number, \"mapLink\": string, \"website\": string, \"notes\": string, \"lat\": number|null, \"lng\": number|null, \"wikipediaTitle\": string, \"imageSearchQuery\": string, \"todos\": array }.",
     "",
     "Trip & Day Context:",
     JSON.stringify({
@@ -255,6 +267,7 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
       dayTitle: context.dayTitle || "",
       dayCity: context.dayCity || "",
       dayDate: context.dayDate || "",
+      dayOfWeek,
       currency: context.currency || "USD",
       existingStops: context.existingStops || []
     }),
@@ -318,8 +331,9 @@ export async function autofillStopWithAI(partialStop = {}, context = {}) {
   const filled = {
     title: resolvedTitle,
     category: VALID_STOP_CATEGORIES.includes(rawCategory) ? rawCategory : "",
-    time: String(raw.time || "").trim(),
+    time: "",
     duration: String(raw.duration || "").trim(),
+    hours: String(raw.hours || "").trim(),
     cost: Number.isFinite(costNum) && costNum >= 0 ? Math.round(costNum * 100) / 100 : 0,
     mapLink: String(raw.mapLink || "").trim(),
     website: sanitizeUrl(raw.website || ""),

@@ -248,6 +248,11 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
           </div>
         </div>
 
+        <div class="field">
+          <label for="stop-hours">Open / Closed Hours (optional)</label>
+          <input id="stop-hours" class="control" placeholder="e.g. 9:00 AM – 5:00 PM (Closed Mon)" value="${esc(stop?.hours || "")}" />
+        </div>
+
         <div class="form-grid-2">
           <div class="field">
             <label for="stop-duration">Drive / Duration (optional)</label>
@@ -349,6 +354,7 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
   const titleEl = sheet.querySelector("#stop-title");
   const catEl = sheet.querySelector("#stop-cat");
   const timeEl = sheet.querySelector("#stop-time");
+  const hoursEl = sheet.querySelector("#stop-hours");
   const durEl = sheet.querySelector("#stop-duration");
   const costEl = sheet.querySelector("#stop-cost");
   const mapEl = sheet.querySelector("#stop-map");
@@ -509,6 +515,7 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
     title: titleEl.value.trim(),
     category: catEl.value,
     time: timeEl.value.trim(),
+    hours: hoursEl.value.trim(),
     duration: durEl.value.trim(),
     cost: costEl.value,
     mapLink: mapEl.value.trim(),
@@ -522,6 +529,7 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
     titleEl.value = snap.title ?? "";
     catEl.value = snap.category ?? "";
     timeEl.value = snap.time ?? "";
+    hoursEl.value = snap.hours ?? "";
     durEl.value = snap.duration ?? "";
     costEl.value = snap.cost !== "" && snap.cost != null ? String(snap.cost) : "";
     mapEl.value = snap.mapLink ?? "";
@@ -600,7 +608,8 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
       applySnapshot({
         title: snap.title || f.title,
         category: snap.category || f.category,
-        time: snap.time || (defaultAsIdea ? "" : f.time),
+        time: snap.time,
+        hours: snap.hours || f.hours,
         duration: snap.duration || f.duration,
         cost: snap.cost !== "" ? snap.cost : (f.cost > 0 ? f.cost : ""),
         mapLink: snap.mapLink || f.mapLink,
@@ -678,6 +687,7 @@ export function openStopModal(trip, day, stop = null, modalApi, { defaultAsIdea 
       title,
       category: catEl.value,
       time: timeEl.value.trim(),
+      hours: hoursEl.value.trim(),
       duration: durEl.value.trim(),
       cost: Number(costEl.value) || 0,
       paid: sheet.querySelector("#stop-paid").checked,
@@ -892,6 +902,13 @@ function renderStopCardHtml(trip, day, s, isEdit, { isIdea = false, groupIdx = 0
             ${s.cost > 0 ? `<span class="pill pill-accent">${esc(formatMoney(s.cost, trip.currency))}${s.paid ? " ✓" : ""}</span>` : ""}
           </div>
           <h4 class="stop-title">${esc(s.title)}</h4>
+          ${s.hours ? `
+            <div class="stop-hours-row">
+              <span class="hours-pill ${/^closed\b/i.test(s.hours.trim()) ? "is-closed" : ""}">
+                ${/^closed\b/i.test(s.hours.trim()) ? "⚠️" : "🕐"} ${esc(s.hours)}
+              </span>
+            </div>
+          ` : ""}
           ${renderPeopleBadgesHtml(s.peopleIds)}
           ${s.notes ? `<p class="stop-notes">${esc(s.notes)}</p>` : ""}
           ${stopTodos.length > 0 ? `
@@ -1073,6 +1090,7 @@ function renderStopDetailPage(container, state, trip, day, stop, modalApi) {
         <div>
           <div class="stop-meta-row" style="margin-bottom:6px;">
             ${stop.time ? `<span class="stop-time" style="font-size:13px;">🕒 ${esc(stop.time)}</span>` : ""}
+            ${stop.hours ? `<span class="hours-pill ${/^closed\b/i.test(stop.hours.trim()) ? "is-closed" : ""}">${/^closed\b/i.test(stop.hours.trim()) ? "⚠️" : "🕐"} ${esc(stop.hours)}</span>` : ""}
             ${stop.duration ? `<span class="pill">🚗 ${esc(stop.duration)}</span>` : ""}
             ${stop.cost > 0 ? `<span class="pill pill-accent">${esc(formatMoney(stop.cost, trip.currency))}${stop.paid ? " • Paid ✓" : ""}</span>` : ""}
           </div>
